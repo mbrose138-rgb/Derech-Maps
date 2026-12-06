@@ -69,4 +69,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.maplibre.android)
     implementation(libs.valhalla.mobile)
+    implementation(libs.valhalla.models)
+    implementation(libs.valhalla.models.config)
+    implementation(libs.osrm.openapi)
 }
