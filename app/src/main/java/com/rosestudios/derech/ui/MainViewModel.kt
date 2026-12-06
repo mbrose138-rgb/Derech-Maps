@@ -35,6 +35,11 @@ import com.rosestudios.derech.data.Zone
 import com.rosestudios.derech.data.ZoneHit
 import com.rosestudios.derech.data.Zones
 import com.rosestudios.derech.nav.VoiceOption
+import com.rosestudios.derech.data.OfflinePacks
+import com.rosestudios.derech.data.PackManifest
+import com.rosestudios.derech.data.PackRegion
+import com.rosestudios.derech.data.FileState
+import com.rosestudios.derech.data.Net
 import com.rosestudios.derech.nav.TransitGuide
 import com.rosestudios.derech.nav.TransitProgress
 import com.rosestudios.derech.map.MapController
@@ -44,7 +49,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-enum class Screen { MAP, SEARCH, DIRECTIONS, NAVIGATING, SAVED, SETTINGS, EMERGENCY }
+enum class Screen { MAP, SEARCH, DIRECTIONS, NAVIGATING, SAVED, SETTINGS, EMERGENCY, OFFLINE }
 enum class Tab { EXPLORE, SAVED, SETTINGS }
 /** Location button: free map -> follow you -> compass (map turns with the phone). */
 enum class LocMode { FREE, CENTERED, COMPASS }
@@ -91,6 +96,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var zoneAheadM by mutableStateOf<Double?>(null); private set
     var along by mutableStateOf<List<Amenity>>(emptyList()); private set
     var wind by mutableStateOf<Wind?>(null); private set
+
+    // offline
+    val offline = OfflinePacks(app)
+    var fullyOffline by mutableStateOf(prefs.fullyOffline); private set
+    var useDownloaded by mutableStateOf(prefs.useDownloaded); private set
+    var manifest by mutableStateOf(offline.cachedManifest()); private set
+    var manifestLoading by mutableStateOf(false); private set
+    var manifestError by mutableStateOf<String?>(null); private set
+    var packStates by mutableStateOf<Map<String, FileState>>(emptyMap()); private set
+    var allowMobileData by mutableStateOf(offline.allowMobileData()); private set
+    var offlineUsedBytes by mutableStateOf(0L); private set
+    private val styleJsonCache = HashMap<String, String?>()
+    private var screenBeforeOffline = Screen.SETTINGS
 
     // emergency
     var emergencyAddress by mutableStateOf(prefs.lastAddress); private set
@@ -169,6 +187,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val work: SavedPlace? get() = saved.firstOrNull { it.label == "Work" }
 
     init {
+        Net.offline = prefs.fullyOffline
         navigator.gender = prefs.voiceGender; navigator.voiceName = prefs.voiceName; navigator.pauseMusic = prefs.pauseMusic
         navigator.onVoicesReady = { voiceOptions = navigator.voices(); engineOptions = navigator.engines() }
         if (prefs.ttsEngine.isNotBlank()) navigator.initEngine(prefs.ttsEngine)
@@ -196,6 +215,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             selected?.let { c.moveTo(it.geo, 16.0, animate = false) }
         }
         c.onCameraMoved = { b, _, _ -> mapBearing = b }
+        c.styleProvider = { styleChoice() }
+        c.onCameraIdle = { c.refreshStyle() }
         c.onMapClick = { onMapTap() }
         c.onMapLongClick = { g -> dropPin(g) }
         c.onPoiClick = { name, cls, g -> openPoi(name, cls, g) }
@@ -313,6 +334,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             showSteps -> showSteps = false
             showItinerary -> showItinerary = false
             screen == Screen.EMERGENCY -> screen = screenBeforeEmergency
+            screen == Screen.OFFLINE -> screen = screenBeforeOffline
             screen == Screen.NAVIGATING -> stopNavigation()
             screen == Screen.SEARCH -> {
                 screen = when (pickingFor) { "origin", "destination" -> Screen.DIRECTIONS; "Home", "Work" -> Screen.SAVED; else -> Screen.MAP }
@@ -343,7 +365,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         searchJob = viewModelScope.launch {
             delay(300)
             searching = true
-            suggestions = runCatching { Search.search(q, fix?.geo ?: map?.target()) }.getOrElse { message = "Search isn't available right now"; emptyList() }
+            suggestions = searchAnywhere(q)
             searching = false
         }
     }
@@ -354,7 +376,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         suggestions.firstOrNull()?.let { pickResult(it) } ?: run {
             viewModelScope.launch {
                 searching = true
-                val r = runCatching { Search.search(q, fix?.geo ?: map?.target()) }.getOrDefault(emptyList())
+                val r = searchAnywhere(q)
                 searching = false
                 if (r.isEmpty()) message = "No results for \"$q\"" else pickResult(r.first())
             }
@@ -470,8 +492,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val around = map?.target() ?: fix?.geo ?: return
         viewModelScope.launch {
             categoryLoading = true; categoryResults = emptyList(); map?.setResults(emptyList())
-            val r = runCatching { Search.nearby(c, around, radiusM = if (mode == AppMode.DRIVING) 5000 else 1500) }
-                .getOrElse { e -> message = "Couldn't load places (${shortError(e)})"; emptyList() }
+            val radius = if (mode == AppMode.DRIVING) 5000 else 1500
+            val r = if (fullyOffline || !offline.online()) offline.nearby(c, around, radius).also { if (it.isEmpty() && !offline.hasSearch()) message = "You're offline. Download this area in Offline areas to search it" }
+            else runCatching { Search.nearby(c, around, radiusM = radius) }
+                .getOrElse { e -> offline.nearby(c, around, radius).ifEmpty { message = "Couldn't load places (${shortError(e)})"; emptyList() } }
             categoryLoading = false
             if (category?.id != c.id) return@launch
             categoryResults = r
@@ -587,6 +611,93 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         activeItinerary = i; showItinerary = true; pushRoutes()
         map?.fit(itineraries[i].legs.flatMap { it.shape }, top = 300, bottom = 900)
     }
+
+    /** Online search, falling back to downloaded areas when offline or the server fails. */
+    private suspend fun searchAnywhere(q: String): List<Place> {
+        val near = fix?.geo ?: map?.target()
+        if (fullyOffline || !offline.online()) {
+            val r = offline.search(q, near)
+            if (r.isEmpty() && !offline.hasSearch()) message = "You're offline. Download an area in Offline areas to search without internet"
+            return r
+        }
+        return runCatching { Search.search(q, near) }.getOrElse {
+            offline.search(q, near).ifEmpty { message = "Search isn't available right now"; emptyList() }
+        }
+    }
+
+    // ---------- offline areas ----------
+
+    /** Online style, or the downloaded map when offline / inside a downloaded area. */
+    private fun styleChoice(): Pair<String, String?> {
+        val g = map?.target() ?: fix?.geo ?: mapStartGeo()
+        val wantOffline = fullyOffline || useDownloaded || !offline.online()
+        val r = if (wantOffline) offline.mapRegionAt(g) else null
+        if (r != null) {
+            val json = styleJsonCache.getOrPut(r.id) { offline.offlineStyleJson(r) }
+            if (json != null) return "offline:${r.id}" to json
+        }
+        return "online" to null
+    }
+
+    fun openOffline() {
+        if (screen != Screen.OFFLINE) screenBeforeOffline = screen
+        screen = Screen.OFFLINE
+        refreshPackStates()
+        loadManifest()
+    }
+
+    fun loadManifest() {
+        if (fullyOffline) { manifestError = "Fully offline mode is on. Turn it off to download areas."; return }
+        viewModelScope.launch {
+            manifestLoading = true; manifestError = null
+            runCatching { offline.fetchManifest() }
+                .onSuccess { manifest = it }
+                .onFailure { e -> manifestError = "Couldn't load the list of areas (${shortError(e)})" }
+            manifestLoading = false
+            refreshPackStates()
+        }
+    }
+
+    /** Called every second while the Offline areas screen is open. */
+    fun refreshPackStates() {
+        val m = manifest ?: return
+        val files = m.regions.flatMap { r -> r.parts.map { it.file } } + m.styleFile
+        val before = packStates
+        packStates = files.associateWith { offline.state(it) }
+        offlineUsedBytes = offline.usedBytes()
+        // A map just finished: switch the map to it if we're inside that area
+        val finished = packStates.any { (f, st) -> st.installed && before[f]?.installed == false }
+        if (finished) { styleJsonCache.clear(); map?.refreshStyle() }
+    }
+
+    fun downloadRegion(r: PackRegion, parts: Set<String>) {
+        val m = manifest ?: return
+        if (!offline.styleInstalled() && packStates[m.styleFile]?.downloading != true) offline.download(m.styleFile, "Derech map style")
+        r.parts.filter { it.part in parts }.forEach { p ->
+            if (packStates[p.file]?.downloading != true) offline.download(p.file, "${r.name} ${p.part}")
+        }
+        message = "Downloading ${r.name}" + if (!allowMobileData) " (waits for Wi-Fi)" else ""
+        refreshPackStates()
+    }
+
+    fun deleteRegion(r: PackRegion) {
+        r.parts.forEach { offline.delete(it.file) }
+        styleJsonCache.clear(); refreshPackStates(); map?.refreshStyle()
+        message = "${r.name} deleted"
+    }
+
+    fun cancelPart(file: String) { offline.cancel(file); refreshPackStates() }
+
+    fun setFullyOffline(v: Boolean) {
+        fullyOffline = v; prefs.fullyOffline = v; Net.offline = v
+        if (v && trafficOn) map?.setTraffic(false, tomtomKey)
+        if (!v) map?.setTraffic(trafficOn, tomtomKey)
+        map?.refreshStyle()
+        message = if (v) "Fully offline: only downloaded areas are used" else "Online again"
+    }
+
+    fun setUseDownloadedPref(v: Boolean) { useDownloaded = v; prefs.useDownloaded = v; map?.refreshStyle() }
+    fun setAllowMobileDataPref(v: Boolean) { allowMobileData = v; offline.setAllowMobileData(v) }
 
     private fun shortError(e: Throwable): String = when (e) {
         is java.net.UnknownHostException -> "no internet"

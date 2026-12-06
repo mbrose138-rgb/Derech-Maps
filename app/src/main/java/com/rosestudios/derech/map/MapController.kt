@@ -82,6 +82,12 @@ class MapController(private val ctx: Context, val view: MapView) {
     var onCameraMoved: (bearing: Double, zoom: Double, target: Geo) -> Unit = { _, _, _ -> }
     var onUserGesture: () -> Unit = {}
     var onReady: () -> Unit = {}
+    var onCameraIdle: () -> Unit = {}
+
+    /** Which style to load: a key (to notice changes) and the style JSON, or null for the online style. */
+    var styleProvider: () -> Pair<String, String?> = { "online" to null }
+    private var styleKey = ""
+    val usingOfflineStyle get() = styleKey != "online"
 
     fun init(start: Geo, zoom: Double, darkMap: Boolean, drivingMode: Boolean) {
         dark = darkMap; driving = drivingMode
@@ -104,6 +110,7 @@ class MapController(private val ctx: Context, val view: MapView) {
                 if (t != null) onCameraMoved(cp.bearing, cp.zoom, Geo(t.latitude, t.longitude))
                 updateAccuracyRadius()
             }
+            m.addOnCameraIdleListener { onCameraIdle() }
             m.addOnCameraMoveStartedListener { reason ->
                 if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) onUserGesture()
             }
@@ -113,7 +120,10 @@ class MapController(private val ctx: Context, val view: MapView) {
 
     private fun loadStyle() {
         val m = map ?: return
-        m.setStyle(Style.Builder().fromUri(GoogleStyle.STYLE_URL)) { s ->
+        val (key, json) = styleProvider()
+        styleKey = key
+        val builder = if (json != null) Style.Builder().fromJson(json) else Style.Builder().fromUri(GoogleStyle.STYLE_URL)
+        m.setStyle(builder) { s ->
             style = s
             GoogleStyle.apply(s, if (dark) GoogleStyle.dark else GoogleStyle.light)
             GoogleStyle.applyMode(s, driving)
@@ -123,6 +133,12 @@ class MapController(private val ctx: Context, val view: MapView) {
             redrawAll()
             onReady()
         }
+    }
+
+    /** Reload the style if the online / offline choice (or the offline region) has changed. */
+    fun refreshStyle() {
+        if (map == null) return
+        if (styleProvider().first != styleKey) loadStyle()
     }
 
     fun setDark(d: Boolean) {

@@ -88,6 +88,12 @@ class Prefs(ctx: Context) {
     var lastAddress: String
         get() = sp.getString("lastAddress", "") ?: ""
         set(v) = sp.edit().putString("lastAddress", v).apply()
+    var fullyOffline: Boolean
+        get() = sp.getBoolean("fullyOffline", false)
+        set(v) = sp.edit().putBoolean("fullyOffline", v).apply()
+    var useDownloaded: Boolean
+        get() = sp.getBoolean("useDownloaded", true)
+        set(v) = sp.edit().putBoolean("useDownloaded", v).apply()
     var tomtomKey: String
         get() = sp.getString("tomtomKey", "") ?: ""
         set(v) = sp.edit().putString("tomtomKey", v.trim()).apply()

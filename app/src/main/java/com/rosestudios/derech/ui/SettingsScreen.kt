@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.ScreenLockPortrait
 import androidx.compose.material.icons.filled.SquareFoot
 import androidx.compose.material.icons.filled.Traffic
 import androidx.compose.material.icons.filled.AddRoad
+import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Block
@@ -69,6 +70,17 @@ fun SettingsScreen(vm: MainViewModel, systemDark: Boolean, bottomPad: androidx.c
         LazyColumn(Modifier.statusBarsPadding(), contentPadding = PaddingValues(bottom = bottomPad + 16.dp)) {
             item { Text("Settings", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp)) }
 
+            item {
+                Row(Modifier.fillMaxWidth().clickable { vm.openOffline() }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.DownloadForOffline, null, tint = cs.primary, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(20.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Offline areas", style = MaterialTheme.typography.bodyLarge)
+                        Text(if (vm.fullyOffline) "Fully offline is on" else "Download maps and search to use without internet",
+                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                }
+            }
             item { SectionTitle("General") }
             item {
                 ChoiceRow(Icons.Filled.LightMode, "App theme", ThemeMode.entries.map { it.label }, vm.themeMode.ordinal) {

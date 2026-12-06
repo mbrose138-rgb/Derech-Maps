@@ -52,7 +52,10 @@ fun LayersSheet(vm: MainViewModel, systemDark: Boolean) {
             }
             if (vm.tomtomKey.isBlank()) Text("Live traffic needs a free TomTom key. Add it in Settings.", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
-            Spacer(Modifier.height(18.dp))
+            androidx.compose.material3.TextButton(onClick = { vm.showLayers = false; vm.openOffline() }, modifier = Modifier.padding(top = 6.dp)) {
+                Text("Offline areas…")
+            }
+            Spacer(Modifier.height(12.dp))
             Text("Map colours", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

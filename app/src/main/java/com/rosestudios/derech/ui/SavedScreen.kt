@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocalHospital
+import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Work
@@ -49,6 +50,16 @@ fun SavedScreen(vm: MainViewModel, bottomPad: androidx.compose.ui.unit.Dp) {
     Surface(color = cs.background, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.statusBarsPadding(), contentPadding = PaddingValues(bottom = bottomPad + 16.dp)) {
             item { Text("Saved", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp)) }
+            item {
+                Row(Modifier.fillMaxWidth().clickable { vm.openOffline() }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconBadge(Icons.Filled.DownloadForOffline, tint = GColors.Blue, bg = cs.primaryContainer)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Offline areas", style = MaterialTheme.typography.bodyLarge)
+                        Text("Download maps to use without internet", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                }
+            }
             item {
                 Row(Modifier.fillMaxWidth().clickable { vm.openEmergency() }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconBadge(Icons.Filled.LocalHospital, tint = androidx.compose.ui.graphics.Color.White, bg = GColors.TrafficRed)

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.LocationSearching
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MyLocation
@@ -72,6 +73,7 @@ fun MapTopBar(vm: MainViewModel, onVoice: () -> Unit) {
                     style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, modifier = Modifier.weight(1f),
                 )
+                if (vm.fullyOffline) Icon(Icons.Filled.CloudOff, "Fully offline", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                 IconButton(onClick = onVoice) { Icon(Icons.Filled.Mic, "Voice search", tint = MaterialTheme.colorScheme.primary) }
             }
         }

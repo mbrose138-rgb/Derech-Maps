@@ -12,7 +12,13 @@ object Net {
 
     fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
+    /** "Fully offline" switch: no internet requests at all. */
+    @Volatile var offline = false
+
+    private fun check() { if (offline) throw java.io.IOException("Fully offline mode is on") }
+
     suspend fun get(url: String, timeoutMs: Int = 15000): String = withContext(Dispatchers.IO) {
+        check()
         val c = URL(url).openConnection() as HttpURLConnection
         try {
             c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs
@@ -27,6 +33,7 @@ object Net {
     }
 
     suspend fun post(url: String, body: String, contentType: String, timeoutMs: Int = 20000): String = withContext(Dispatchers.IO) {
+        check()
         val c = URL(url).openConnection() as HttpURLConnection
         try {
             c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs
