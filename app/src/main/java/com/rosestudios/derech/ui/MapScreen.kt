@@ -160,5 +160,3 @@ fun BoxScope.MessageBar(text: String?, bottom: androidx.compose.ui.unit.Dp) {
     }
 }
 
-@Suppress("unused")
-private val unusedPad = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars)
