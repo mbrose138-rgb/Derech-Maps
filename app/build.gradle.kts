@@ -15,8 +15,8 @@ android {
         applicationId = "com.rosestudios.derech"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5
-        versionName = "0.4.0-stage2"
+        versionCode = 6
+        versionName = "0.4.0-stage2b"
         buildConfigField("String", "TOMTOM_API_KEY", "\"$tomtomKey\"")
     }
 

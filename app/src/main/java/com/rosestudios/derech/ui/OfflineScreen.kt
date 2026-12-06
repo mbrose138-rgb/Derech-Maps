@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Map
@@ -96,6 +97,9 @@ fun OfflineScreen(vm: MainViewModel) {
                     Text("Using ${mb(vm.offlineUsedBytes)} on this phone", style = MaterialTheme.typography.bodyLarge)
                 }
             }
+            item { SectionTitle("Download any area") }
+            item { AnyAreaCard(vm) }
+            items(vm.customAreas, key = { it.id }) { r -> CustomAreaRow(vm, r) }
             vm.manifestError?.let { e -> item { Text(e, color = cs.error, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(16.dp)) } }
             val m = vm.manifest
             if (m == null && !vm.manifestLoading && vm.manifestError == null) item {
@@ -163,5 +167,55 @@ private fun RegionCard(vm: MainViewModel, r: PackRegion) {
                 }
             }
         }
+    }
+}
+
+/** Pick any box on the map: map and search from the online map tiles. Routes still need an area pack. */
+@Composable
+private fun AnyAreaCard(vm: MainViewModel) {
+    val cs = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(16.dp), color = cs.surfaceContainerHigh, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp).fillMaxWidth()) {
+        Column(Modifier.padding(14.dp)) {
+            val job = vm.areaJob
+            if (job == null) {
+                Text("Choose any place on the map, up to about 90 km across. You get the map and search for it. For directions without signal, also download the area pack below.",
+                    style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                Spacer(Modifier.height(10.dp))
+                ActionPill("Choose on map", Icons.Filled.CropFree, filled = true) { vm.startAreaPick() }
+            } else {
+                Text(job.name, style = MaterialTheme.typography.titleMedium)
+                if (job.error != null) {
+                    Text(job.error, style = MaterialTheme.typography.bodySmall, color = cs.error)
+                    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionPill("Try again", Icons.Filled.Refresh, filled = true) { vm.cancelAreaJob(); vm.startAreaPick() }
+                        TextButton(onClick = { vm.cancelAreaJob() }) { Text("Dismiss") }
+                    }
+                } else {
+                    val frac = if (job.total > 0) job.done.toFloat() / job.total else 0f
+                    LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (job.done >= job.total && job.total > 0) "Building search…" else "${(frac * 100).toInt()}% · ${mb(job.bytes)} · keep Derech open",
+                            style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { vm.cancelAreaJob() }) { Text("Cancel") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomAreaRow(vm: MainViewModel, r: PackRegion) {
+    val cs = MaterialTheme.colorScheme
+    val here = vm.fix?.geo?.let { r.contains(it) } == true
+    Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.CheckCircle, null, tint = GColors.Green, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(r.name, style = MaterialTheme.typography.bodyLarge)
+            Text(listOfNotNull("Map and search", mb(r.totalSize), if (here) "You're here" else null).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        }
+        TextButton(onClick = { vm.deleteCustomArea(r) }) { Text("Delete", color = cs.error) }
     }
 }

@@ -8,14 +8,14 @@ import java.net.URLEncoder
 
 /** Tiny HTTP helper. The free services (Photon, Overpass, Valhalla) ask for an identifying User-Agent. */
 object Net {
-    private const val UA = "Derech/0.2 (Android map app by RoseStudios; https://github.com/mbrose138-rgb/Derech-Maps)"
+    const val UA = "Derech/0.2 (Android map app by RoseStudios; https://github.com/mbrose138-rgb/Derech-Maps)"
 
     fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
     /** "Fully offline" switch: no internet requests at all. */
     @Volatile var offline = false
 
-    private fun check() { if (offline) throw java.io.IOException("Fully offline mode is on") }
+    fun check() { if (offline) throw java.io.IOException("Fully offline mode is on") }
 
     suspend fun get(url: String, timeoutMs: Int = 15000): String = withContext(Dispatchers.IO) {
         check()

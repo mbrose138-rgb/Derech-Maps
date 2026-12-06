@@ -107,6 +107,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var packStates by mutableStateOf<Map<String, FileState>>(emptyMap()); private set
     var allowMobileData by mutableStateOf(offline.allowMobileData()); private set
     var offlineUsedBytes by mutableStateOf(0L); private set
+
+    // "Download any area"
+    data class AreaJob(val id: String, val name: String, val done: Int, val total: Int, val bytes: Long, val error: String? = null)
+    var customAreas by mutableStateOf(offline.customAreas()); private set
+    var pickingArea by mutableStateOf(false); private set
+    var pickBox by mutableStateOf<DoubleArray?>(null); private set
+    var areaJob by mutableStateOf<AreaJob?>(null); private set
+    private var areaWork: kotlinx.coroutines.Job? = null
     private val styleJsonCache = HashMap<String, String?>()
     private val joining = java.util.Collections.synchronizedSet(HashSet<String>())
     private var screenBeforeOffline = Screen.SETTINGS
@@ -223,7 +231,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         c.onCameraMoved = { b, _, _ -> mapBearing = b }
         c.styleProvider = { styleChoice() }
-        c.onCameraIdle = { c.refreshStyle() }
+        c.onCameraIdle = { c.refreshStyle(); if (pickingArea) pickBox = c.visibleBox() }
         c.onMapClick = { onMapTap() }
         c.onMapLongClick = { g -> dropPin(g) }
         c.onPoiClick = { name, cls, g -> openPoi(name, cls, g) }
@@ -342,6 +350,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Back button. Returns false when the app should close. */
     fun back(): Boolean {
         when {
+            pickingArea -> { pickingArea = false; screen = Screen.OFFLINE }
             showLayers -> showLayers = false
             showSteps -> showSteps = false
             showItinerary -> showItinerary = false
@@ -713,6 +722,65 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         chosen.forEach { p -> if (packStates[p.file]?.downloading != true) offline.download(p, "${r.name} ${p.part}") }
         message = "Downloading ${r.name}" + if (!allowMobileData) " (waits for Wi-Fi)" else ""
         refreshPackStates()
+    }
+
+    /** Leave Offline areas and let the user frame the area on the map. */
+    fun startAreaPick() {
+        if (fullyOffline) { message = "Turn off Fully offline to download"; return }
+        if (areaJob != null && areaJob?.error == null) { message = "Already downloading an area"; return }
+        pickingArea = true
+        screen = Screen.MAP
+        selected = null
+        pickBox = map?.visibleBox()
+    }
+
+    fun cancelAreaPick() { pickingArea = false; screen = Screen.OFFLINE }
+
+    fun confirmArea() {
+        val box = map?.visibleBox() ?: pickBox ?: return
+        val tiles = com.rosestudios.derech.data.AreaDownloader.tileCount(box)
+        if (tiles > com.rosestudios.derech.data.AreaDownloader.MAX_TILES) { message = "That's too big. Zoom in a little"; return }
+        val need = com.rosestudios.derech.data.AreaDownloader.estimateBytes(box) * 2 + 30_000_000
+        if (offline.freeBytes() < need) { message = "Not enough space on the phone"; return }
+        pickingArea = false
+        screen = Screen.OFFLINE
+        val m = manifest ?: offline.cachedManifest()
+        if (!offline.styleInstalled() && m != null && packStates[m.styleFile]?.downloading != true) offline.download(m.styleFile, "Derech map style")
+        val id = "area-" + System.currentTimeMillis()
+        areaWork = viewModelScope.launch {
+            val center = Geo((box[1] + box[3]) / 2, (box[0] + box[2]) / 2)
+            val name = runCatching { Search.reverse(center) }.getOrNull()?.let { p ->
+                p.address.split(",").map { it.trim() }.firstOrNull { it.isNotBlank() && !it.first().isDigit() } ?: p.name
+            }?.takeIf { it.isNotBlank() }?.let { "Around $it" } ?: "My area ${customAreas.size + 1}"
+            areaJob = AreaJob(id, name, 0, tiles, 0)
+            runCatching {
+                com.rosestudios.derech.data.AreaDownloader.download(box, name,
+                    java.io.File(offline.dir, "$id-map.pmtiles"), java.io.File(offline.dir, "$id-search.db")) { p ->
+                    if (p.done % 8 == 0 || p.done == p.total)
+                        viewModelScope.launch { areaJob = areaJob?.copy(done = p.done, total = p.total, bytes = p.bytes) }
+                }
+                offline.addCustomArea(id, name, box)
+            }.onSuccess {
+                areaJob = null
+                customAreas = offline.customAreas()
+                styleJsonCache.clear(); map?.refreshStyle()
+                offlineUsedBytes = offline.usedBytes()
+                message = "$name is ready to use offline"
+            }.onFailure { e ->
+                areaJob = if (e is kotlinx.coroutines.CancellationException) null
+                else areaJob?.copy(error = "Download stopped (${shortError(e)})")
+            }
+        }
+    }
+
+    fun cancelAreaJob() { areaWork?.cancel(); areaWork = null; areaJob = null }
+
+    fun deleteCustomArea(r: PackRegion) {
+        offline.removeCustomArea(r.id)
+        customAreas = offline.customAreas()
+        styleJsonCache.remove(r.id); map?.refreshStyle()
+        offlineUsedBytes = offline.usedBytes()
+        message = "${r.name} deleted"
     }
 
     fun deleteRegion(r: PackRegion) = viewModelScope.launch {

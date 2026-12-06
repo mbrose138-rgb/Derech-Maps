@@ -204,12 +204,46 @@ class OfflinePacks(private val ctx: Context) {
 
     fun usedBytes(): Long = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
+    // ---------- areas chosen on the phone ("Download any area") ----------
+
+    private val areasFile: File get() = File(dir, "areas.json")
+
+    /** Areas the user boxed on the map: a map and a search index each (no routing). */
+    fun customAreas(): List<PackRegion> = runCatching {
+        val a = JSONArray(areasFile.readText())
+        (0 until a.length()).map { a.getJSONObject(it) }.map { o ->
+            val b = o.getJSONArray("bbox")
+            val id = o.getString("id")
+            PackRegion(id, o.getString("name"), doubleArrayOf(b.getDouble(0), b.getDouble(1), b.getDouble(2), b.getDouble(3)),
+                listOf("map" to "$id-map.pmtiles", "search" to "$id-search.db").map { (k, f) -> PackPart(k, f, File(dir, f).length()) })
+        }
+    }.getOrDefault(emptyList())
+
+    fun addCustomArea(id: String, name: String, bbox: DoubleArray) {
+        val list = customAreas().filter { it.id != id }
+        val a = JSONArray()
+        (list.map { Triple(it.id, it.name, it.bbox) } + Triple(id, name, bbox)).forEach { (i, n, b) ->
+            a.put(JSONObject().put("id", i).put("name", n).put("bbox", JSONArray().put(b[0]).put(b[1]).put(b[2]).put(b[3])))
+        }
+        areasFile.writeText(a.toString())
+    }
+
+    fun removeCustomArea(id: String) {
+        val keep = customAreas().filter { it.id != id }
+        val a = JSONArray()
+        keep.forEach { r -> a.put(JSONObject().put("id", r.id).put("name", r.name).put("bbox", JSONArray().put(r.bbox[0]).put(r.bbox[1]).put(r.bbox[2]).put(r.bbox[3]))) }
+        areasFile.writeText(a.toString())
+        File(dir, "$id-map.pmtiles").delete(); File(dir, "$id-search.db").delete(); File(dir, "$id-search.db-journal").delete()
+    }
+
+    /** Packs from GitHub plus areas chosen on the phone. */
+    fun allRegions(): List<PackRegion> = (cachedManifest()?.regions ?: emptyList()) + customAreas()
+
     // ---------- offline routes ----------
 
     /** Downloaded routing pack covering both ends of a trip (smallest area first). */
     fun routingTarFor(a: Geo, b: Geo): File? {
-        val m = cachedManifest() ?: return null
-        return m.regions.filter { it.contains(a) && it.contains(b) }
+        return allRegions().filter { it.contains(a) && it.contains(b) }
             .sortedBy { (it.bbox[2] - it.bbox[0]) * (it.bbox[3] - it.bbox[1]) }
             .firstNotNullOfOrNull { r ->
                 r.parts.firstOrNull { it.part == "routing" }?.takeIf { partState(it).installed }?.let { File(dir, it.file) }
@@ -220,9 +254,8 @@ class OfflinePacks(private val ctx: Context) {
 
     /** Downloaded region whose map covers this point (smallest first, so a city pack beats a country pack). */
     fun mapRegionAt(g: Geo): PackRegion? {
-        val m = cachedManifest() ?: return null
         if (!styleInstalled()) return null
-        return m.regions.filter { it.contains(g) && installed(it, "map") }.minByOrNull { (it.bbox[2] - it.bbox[0]) * (it.bbox[3] - it.bbox[1]) }
+        return allRegions().filter { it.contains(g) && installed(it, "map") }.minByOrNull { (it.bbox[2] - it.bbox[0]) * (it.bbox[3] - it.bbox[1]) }
     }
 
     /**
@@ -251,8 +284,7 @@ class OfflinePacks(private val ctx: Context) {
     // ---------- offline search ----------
 
     private fun searchDbs(near: Geo?): List<File> {
-        val m = cachedManifest() ?: return emptyList()
-        return m.regions.sortedBy { r -> if (near != null && r.contains(near)) 0 else 1 }
+        return allRegions().sortedBy { r -> if (near != null && r.contains(near)) 0 else 1 }
             .mapNotNull { r -> r.parts.firstOrNull { it.part == "search" } }
             .filter { partState(it).installed }.map { File(dir, it.file) }
     }

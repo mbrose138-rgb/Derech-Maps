@@ -625,6 +625,11 @@ class MapController(private val ctx: Context, val view: MapView) {
         m.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(m.cameraPosition).bearing(0.0).tilt(0.0).build()), 400)
     }
 
+    /** What's on screen: [west, south, east, north]. */
+    fun visibleBox(): DoubleArray? = map?.projection?.visibleRegion?.latLngBounds?.let {
+        doubleArrayOf(it.longitudeWest, it.latitudeSouth, it.longitudeEast, it.latitudeNorth)
+    }
+
     fun target(): Geo? = map?.cameraPosition?.target?.let { Geo(it.latitude, it.longitude) }
     fun zoom(): Double = map?.cameraPosition?.zoom ?: 12.0
 }

@@ -60,7 +60,7 @@ fun DerechRoot(vm: MainViewModel) {
         view.keepScreenOn = vm.screen == Screen.NAVIGATING && vm.keepScreenOn
     }
 
-    BackHandler(enabled = vm.screen != Screen.MAP || vm.selected != null || vm.category != null || vm.showLayers || vm.showSteps || vm.showItinerary || vm.sheetExpanded) {
+    BackHandler(enabled = vm.screen != Screen.MAP || vm.pickingArea || vm.selected != null || vm.category != null || vm.showLayers || vm.showSteps || vm.showItinerary || vm.sheetExpanded) {
         vm.back()
     }
 
@@ -80,7 +80,7 @@ fun DerechRoot(vm: MainViewModel) {
         MapHost(vm, systemDark)
 
         when (vm.screen) {
-            Screen.MAP -> {
+            Screen.MAP -> if (vm.pickingArea) AreaPicker(vm) else {
                 MapTopBar(vm, onVoice)
                 MapButtons(vm, bottomH)
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomH = with(density) { it.height.toDp() } }) {
