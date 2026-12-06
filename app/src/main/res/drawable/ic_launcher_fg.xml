@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Derech icon: a winding road (green, yellow) under a blue map pin. Safe zone is the middle 66dp of 108dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- road -->
+    <path
+        android:pathData="M30,80 C42,70 46,64 54,64 C64,64 66,74 78,72"
+        android:strokeColor="#34A853"
+        android:strokeWidth="9"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M30,80 C42,70 46,64 54,64 C64,64 66,74 78,72"
+        android:strokeColor="#FBBC04"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- pin -->
+    <path
+        android:fillColor="#1A73E8"
+        android:pathData="M54,26 C44.6,26 37,33.6 37,43 C37,55.5 54,68 54,68 C54,68 71,55.5 71,43 C71,33.6 63.4,26 54,26 Z" />
+    <path
+        android:fillColor="#EA4335"
+        android:pathData="M54,36 m-7,0 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,36 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
+</vector>
