@@ -11,17 +11,15 @@ jobs:
         run: |
           set +e
           UA="Derech/0.2 (Android map app by RoseStudios; https://github.com/mbrose138-rgb/Derech-Maps)"
-          Q='[out:json][timeout:25];(nwr["amenity"="fuel"](around:5000,51.5074,-0.1278););out tags center 40;'
-          for S in https://overpass-api.de/api/interpreter https://overpass.private.coffee/api/interpreter https://maps.mail.ru/osm/tools/overpass/api/interpreter; do
+          Q='[out:json][timeout:25];(nwr["amenity"="atm"](around:3000,51.5074,-0.1278););out tags center 40;'
+          for S in https://overpass.kumi.systems/api/interpreter https://overpass.osm.jp/api/interpreter https://overpass-api.de/api/interpreter; do
             echo "== $S"
-            curl -sS --max-time 40 -o /tmp/r -w "HTTP %{http_code} in %{time_total}s\n" -A "$UA" --data-urlencode "data=$Q" "$S" || echo "curl failed"
-            head -c 300 /tmp/r 2>/dev/null; echo
+            curl -sS --max-time 30 -o /tmp/r -w "HTTP %{http_code} in %{time_total}s\n" -A "$UA" --data-urlencode "data=$Q" "$S" || echo "curl failed"
+            head -c 200 /tmp/r 2>/dev/null; echo
           done
-          echo "== Photon with tag filter"
-          curl -sS --max-time 40 -w "\nHTTP %{http_code}\n" -A "$UA" "https://photon.komoot.io/api/?q=fuel&osm_tag=amenity:fuel&lat=51.5074&lon=-0.1278&limit=5&location_bias_scale=0.1&zoom=16" | head -c 600; echo
-          echo "== Photon plain"
-          curl -sS --max-time 40 -w "\nHTTP %{http_code}\n" -A "$UA" "https://photon.komoot.io/api/?q=petrol%20station&lat=51.5074&lon=-0.1278&limit=5" | head -c 600; echo
-          echo "== Nominatim special phrase, bounded"
-          curl -sS --max-time 40 -w "\nHTTP %{http_code}\n" -A "$UA" "https://nominatim.openstreetmap.org/search?q=petrol%20station&format=jsonv2&viewbox=-0.20,51.55,-0.05,51.46&bounded=1&limit=5&extratags=1" | head -c 900; echo
-          echo "== Nominatim ATM"
-          curl -sS --max-time 40 -w "\nHTTP %{http_code}\n" -A "$UA" "https://nominatim.openstreetmap.org/search?q=atm&format=jsonv2&viewbox=-0.20,51.55,-0.05,51.46&bounded=1&limit=5" | head -c 600; echo
+          for T in "amenity=atm" "amenity=fuel" "amenity=pharmacy" "shop=supermarket"; do
+            echo "== Nominatim [$T]"
+            curl -sS --max-time 30 -A "$UA" "https://nominatim.openstreetmap.org/search?q=%5B$T%5D&format=jsonv2&viewbox=-0.20,51.55,-0.05,51.46&bounded=1&limit=50" -o /tmp/n
+            python3 -c "import json;d=json.load(open('/tmp/n'));print(len(d),'results:',[(x['category'],x['type'],x.get('name')) for x in d[:4]])" || head -c 300 /tmp/n
+            sleep 1.2
+          done
