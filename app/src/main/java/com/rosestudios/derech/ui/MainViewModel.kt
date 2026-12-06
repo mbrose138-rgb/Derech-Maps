@@ -688,7 +688,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelPart(file: String) { offline.cancel(file); refreshPackStates() }
 
-    fun setFullyOffline(v: Boolean) {
+    fun setFullyOfflinePref(v: Boolean) {
         fullyOffline = v; prefs.fullyOffline = v; Net.offline = v
         if (v && trafficOn) map?.setTraffic(false, tomtomKey)
         if (!v) map?.setTraffic(trafficOn, tomtomKey)

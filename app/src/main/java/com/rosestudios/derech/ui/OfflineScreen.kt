@@ -86,7 +86,7 @@ fun OfflineScreen(vm: MainViewModel) {
                     else IconButton(onClick = { vm.loadManifest() }) { Icon(Icons.Filled.Refresh, "Refresh") }
                 }
             }
-            item { SwitchRow(Icons.Filled.CloudOff, "Fully offline", "Use only downloaded areas. No internet at all", vm.fullyOffline) { vm.setFullyOffline(it) } }
+            item { SwitchRow(Icons.Filled.CloudOff, "Fully offline", "Use only downloaded areas. No internet at all", vm.fullyOffline) { vm.setFullyOfflinePref(it) } }
             item { SwitchRow(Icons.Filled.Map, "Use downloaded maps", "Faster and saves data, even when online", vm.useDownloaded) { vm.setUseDownloadedPref(it) } }
             item { SwitchRow(Icons.Filled.SignalCellularAlt, "Download over mobile data", "Off: downloads wait for Wi-Fi", vm.allowMobileData) { vm.setAllowMobileDataPref(it) } }
             item {
