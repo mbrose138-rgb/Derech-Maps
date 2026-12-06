@@ -1,0 +1,26 @@
+name: Diagnose place search
+
+on:
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Try the category requests the app makes
+        run: |
+          UA="Derech/0.2 (Android map app by RoseStudios; https://github.com/mbrose138-rgb/Derech-Maps)"
+          Q='[out:json][timeout:25];(nwr["amenity"="fuel"](around:5000,51.5074,-0.1278););out tags center 40;'
+          for S in https://overpass-api.de/api/interpreter https://overpass.private.coffee/api/interpreter https://maps.mail.ru/osm/tools/overpass/api/interpreter; do
+            echo "== $S"
+            curl -s -o /tmp/r -w "HTTP %{http_code} in %{time_total}s\n" -A "$UA" --data-urlencode "data=$Q" "$S" || echo "curl failed"
+            head -c 300 /tmp/r; echo
+          done
+          echo "== Photon with tag filter"
+          curl -s -w "\nHTTP %{http_code}\n" -A "$UA" "https://photon.komoot.io/api/?q=fuel&osm_tag=amenity:fuel&lat=51.5074&lon=-0.1278&limit=5&location_bias_scale=0.1&zoom=16" | head -c 600; echo
+          echo "== Photon plain"
+          curl -s -w "\nHTTP %{http_code}\n" -A "$UA" "https://photon.komoot.io/api/?q=petrol%20station&lat=51.5074&lon=-0.1278&limit=5" | head -c 600; echo
+          echo "== Nominatim special phrase, bounded"
+          curl -s -w "\nHTTP %{http_code}\n" -A "$UA" "https://nominatim.openstreetmap.org/search?q=petrol%20station&format=jsonv2&viewbox=-0.20,51.55,-0.05,51.46&bounded=1&limit=5&extratags=1" | head -c 900; echo
+          echo "== Nominatim ATM"
+          curl -s -w "\nHTTP %{http_code}\n" -A "$UA" "https://nominatim.openstreetmap.org/search?q=atm&format=jsonv2&viewbox=-0.20,51.55,-0.05,51.46&bounded=1&limit=5" | head -c 600; echo
