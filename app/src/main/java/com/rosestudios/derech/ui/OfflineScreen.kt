@@ -127,7 +127,7 @@ private fun RegionCard(vm: MainViewModel, r: PackRegion) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(r.name, style = MaterialTheme.typography.titleMedium)
-                    Text(listOfNotNull(mb(r.totalSize), if (here) "You're here" else null).joinToString(" · "),
+                    Text(listOfNotNull(mb(r.totalSize), if (here) "You're here" else null, if (r.totalSize > 3_000_000_000) "Large: use Wi-Fi" else null).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 }
                 if (installed.size == r.parts.size) Icon(Icons.Filled.CheckCircle, "Downloaded", tint = GColors.Green)
@@ -144,11 +144,12 @@ private fun RegionCard(vm: MainViewModel, r: PackRegion) {
                         if (st?.downloading == true) {
                             val frac = if (st.total > 0) (st.bytes.toFloat() / st.total) else 0f
                             LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
-                            Text("${mb(st.bytes)} of ${mb(if (st.total > 0) st.total else p.size)}", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                            Text(if (st.needsJoin) "Putting the pieces together…" else "${mb(st.bytes)} of ${mb(if (st.total > 0) st.total else p.size)}",
+                                style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                         }
                         if (st?.failed == true) Text("Download failed, try again", style = MaterialTheme.typography.labelSmall, color = cs.error)
                     }
-                    if (st?.downloading == true) TextButton(onClick = { vm.cancelPart(p.file) }) { Text("Cancel") }
+                    if (st?.downloading == true) TextButton(onClick = { vm.cancelPart(p) }) { Text("Cancel") }
                 }
             }
             Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

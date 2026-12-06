@@ -12,7 +12,7 @@ import java.io.File
 import java.util.zip.ZipInputStream
 
 /** One downloadable part of a region: map, search or routing. */
-data class PackPart(val part: String, val file: String, val size: Long)
+data class PackPart(val part: String, val file: String, val size: Long, val chunks: List<String> = emptyList())
 
 data class PackRegion(val id: String, val name: String, val bbox: DoubleArray, val parts: List<PackPart>) {
     fun contains(g: Geo) = g.lon >= bbox[0] && g.lat >= bbox[1] && g.lon <= bbox[2] && g.lat <= bbox[3]
@@ -22,7 +22,7 @@ data class PackRegion(val id: String, val name: String, val bbox: DoubleArray, v
 data class PackManifest(val updated: String, val styleFile: String, val styleSize: Long, val regions: List<PackRegion>)
 
 /** Download state of one file. */
-data class FileState(val installed: Boolean, val downloading: Boolean, val bytes: Long, val total: Long, val failed: Boolean)
+data class FileState(val installed: Boolean, val downloading: Boolean, val bytes: Long, val total: Long, val failed: Boolean, val needsJoin: Boolean = false)
 
 /**
  * Offline packs built every week by the "Build offline packs" GitHub workflow and attached to the
@@ -60,7 +60,10 @@ class OfflinePacks(private val ctx: Context) {
             PackRegion(
                 id = r.getString("id"), name = r.optString("name", r.getString("id")),
                 bbox = doubleArrayOf(b.getDouble(0), b.getDouble(1), b.getDouble(2), b.getDouble(3)),
-                parts = parts.keys().asSequence().map { k -> parts.getJSONObject(k).let { PackPart(k, it.getString("file"), it.optLong("size")) } }
+                parts = parts.keys().asSequence().map { k -> parts.getJSONObject(k).let { po ->
+                    val ch = po.optJSONArray("chunks")
+                    PackPart(k, po.getString("file"), po.optLong("size"), if (ch == null) emptyList() else (0 until ch.length()).map { ch.getString(it) })
+                } }
                     .sortedBy { listOf("map", "search", "routing", "transit").indexOf(it.part).let { i -> if (i < 0) 9 else i } }.toList(),
             )
         }
@@ -92,6 +95,53 @@ class OfflinePacks(private val ctx: Context) {
         val id = dm.enqueue(req)
         savePending(pending().also { it[file] = id })
     }
+
+    /** Download a part; big parts come as several pieces that are joined on the phone afterwards. */
+    fun download(p: PackPart, title: String) {
+        if (p.chunks.isEmpty()) { download(p.file, title); return }
+        File(dir, p.file).delete()
+        p.chunks.forEachIndexed { i, c -> if (!state(c).installed) download(c, "$title (${i + 1} of ${p.chunks.size})") }
+    }
+
+    fun cancel(p: PackPart) { cancel(p.file); p.chunks.forEach { cancel(it) }; File(dir, p.file + ".joining").delete() }
+
+    fun delete(p: PackPart) { cancel(p); File(dir, p.file).delete() }
+
+    /** State of a whole part, adding up its pieces when it was split. */
+    fun partState(p: PackPart): FileState {
+        if (p.chunks.isEmpty()) return state(p.file)
+        val final = File(dir, p.file)
+        val joining = File(dir, p.file + ".joining")
+        if (final.exists() && !joining.exists()) return FileState(true, false, final.length(), final.length(), false)
+        if (joining.exists()) return FileState(false, true, p.size, p.size, false, needsJoin = true)
+        val sts = p.chunks.map { state(it) }
+        if (sts.any { it.failed }) return FileState(false, false, 0, 0, true)
+        val bytes = p.chunks.zip(sts).sumOf { (c, st) -> if (st.installed) File(dir, c).length() else st.bytes }
+        if (sts.any { it.downloading }) return FileState(false, true, bytes, p.size, false)
+        if (sts.all { it.installed }) return FileState(false, true, p.size, p.size, false, needsJoin = true)
+        return FileState(false, false, 0, 0, false)
+    }
+
+    /** Join downloaded pieces into the final file (run off the main thread; takes a while for big files). */
+    fun join(p: PackPart) {
+        val final = File(dir, p.file)
+        val marker = File(dir, p.file + ".joining")
+        marker.writeText("1")
+        java.io.FileOutputStream(final).channel.use { out ->
+            for (c in p.chunks) {
+                val f = File(dir, c)
+                java.io.FileInputStream(f).channel.use { inp ->
+                    var pos = 0L; val size = inp.size()
+                    while (pos < size) pos += inp.transferTo(pos, size - pos, out)
+                }
+                f.delete()
+            }
+        }
+        marker.delete()
+    }
+
+    /** Free space where packs are stored. */
+    fun freeBytes(): Long = runCatching { android.os.StatFs(dir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
 
     fun setAllowMobileData(v: Boolean) = sp.edit().putBoolean("mobileData", v).apply()
     fun allowMobileData() = sp.getBoolean("mobileData", false)
@@ -150,7 +200,7 @@ class OfflinePacks(private val ctx: Context) {
 
     fun styleInstalled() = File(styleDir, "style.json").exists()
 
-    fun installed(region: PackRegion, part: String): Boolean = region.parts.firstOrNull { it.part == part }?.let { state(it.file).installed } ?: false
+    fun installed(region: PackRegion, part: String): Boolean = region.parts.firstOrNull { it.part == part }?.let { partState(it).installed } ?: false
 
     fun usedBytes(): Long = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
@@ -191,8 +241,8 @@ class OfflinePacks(private val ctx: Context) {
     private fun searchDbs(near: Geo?): List<File> {
         val m = cachedManifest() ?: return emptyList()
         return m.regions.sortedBy { r -> if (near != null && r.contains(near)) 0 else 1 }
-            .mapNotNull { r -> r.parts.firstOrNull { it.part == "search" }?.let { File(dir, it.file) } }
-            .filter { it.exists() && state(it.name).installed }
+            .mapNotNull { r -> r.parts.firstOrNull { it.part == "search" } }
+            .filter { partState(it).installed }.map { File(dir, it.file) }
     }
 
     fun hasSearch(): Boolean = searchDbs(null).isNotEmpty()

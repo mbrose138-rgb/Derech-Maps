@@ -108,6 +108,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var allowMobileData by mutableStateOf(offline.allowMobileData()); private set
     var offlineUsedBytes by mutableStateOf(0L); private set
     private val styleJsonCache = HashMap<String, String?>()
+    private val joining = java.util.Collections.synchronizedSet(HashSet<String>())
     private var screenBeforeOffline = Screen.SETTINGS
 
     // emergency
@@ -661,9 +662,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Called every second while the Offline areas screen is open. */
     fun refreshPackStates() {
         val m = manifest ?: return
-        val files = m.regions.flatMap { r -> r.parts.map { it.file } } + m.styleFile
         val before = packStates
-        packStates = files.associateWith { offline.state(it) }
+        packStates = m.regions.flatMap { r -> r.parts }.associate { it.file to offline.partState(it) } + (m.styleFile to offline.state(m.styleFile))
+        // Split downloads: join the pieces once they've all arrived
+        m.regions.flatMap { it.parts }.filter { packStates[it.file]?.needsJoin == true && it.file !in joining }.forEach { p ->
+            joining += p.file
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { offline.join(p) }.onFailure { message = "Couldn't finish ${p.file}: not enough space?" }
+                joining -= p.file
+            }
+        }
         offlineUsedBytes = offline.usedBytes()
         // A map just finished: switch the map to it if we're inside that area
         val finished = packStates.any { (f, st) -> st.installed && before[f]?.installed == false }
@@ -673,20 +681,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadRegion(r: PackRegion, parts: Set<String>) {
         val m = manifest ?: return
         if (!offline.styleInstalled() && packStates[m.styleFile]?.downloading != true) offline.download(m.styleFile, "Derech map style")
-        r.parts.filter { it.part in parts }.forEach { p ->
-            if (packStates[p.file]?.downloading != true) offline.download(p.file, "${r.name} ${p.part}")
+        val chosen = r.parts.filter { it.part in parts }
+        // Split files need room for the pieces and the joined file at the same time
+        val need = chosen.sumOf { if (it.chunks.isNotEmpty()) it.size * 2 else it.size } + 50_000_000
+        if (offline.freeBytes() < need) {
+            message = "Not enough space: needs about ${need / 1_000_000} MB free, the phone has ${offline.freeBytes() / 1_000_000} MB"
+            return
         }
+        chosen.forEach { p -> if (packStates[p.file]?.downloading != true) offline.download(p, "${r.name} ${p.part}") }
         message = "Downloading ${r.name}" + if (!allowMobileData) " (waits for Wi-Fi)" else ""
         refreshPackStates()
     }
 
     fun deleteRegion(r: PackRegion) {
-        r.parts.forEach { offline.delete(it.file) }
+        r.parts.forEach { offline.delete(it) }
         styleJsonCache.clear(); refreshPackStates(); map?.refreshStyle()
         message = "${r.name} deleted"
     }
 
-    fun cancelPart(file: String) { offline.cancel(file); refreshPackStates() }
+    fun cancelPart(p: com.rosestudios.derech.data.PackPart) { offline.cancel(p); refreshPackStates() }
 
     fun setFullyOfflinePref(v: Boolean) {
         fullyOffline = v; prefs.fullyOffline = v; Net.offline = v

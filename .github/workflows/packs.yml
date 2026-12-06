@@ -69,7 +69,10 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift /usr/local/.ghcup || true
+          sudo docker image prune --all --force || true
+          df -h /
 
       - name: Download OpenStreetMap data
         run: |
@@ -79,9 +82,12 @@ jobs:
 
       - name: Map tiles (Planetiler, OpenMapTiles schema)
         run: |
-          docker run --rm -e JAVA_TOOL_OPTIONS="-Xmx10g" -v "$PWD/data":/data openmaptiles/planetiler-openmaptiles:latest \
-            --osm-path=/data/region.osm.pbf --output=/data/map.pmtiles --download --force
+          docker run --rm -e JAVA_TOOL_OPTIONS="-Xmx12g" -v "$PWD/data":/data openmaptiles/planetiler-openmaptiles:latest \
+            --osm-path=/data/region.osm.pbf --output=/data/map.pmtiles --download --force --storage=mmap --nodemap-type=array
           sudo mv data/map.pmtiles "out/${{ matrix.id }}-map.pmtiles"
+          # free the temporary files and downloaded sources before routing
+          sudo rm -rf data/tmp data/sources || true
+          df -h /
 
       - name: Search index
         run: |
@@ -99,13 +105,27 @@ jobs:
             valhalla_build_admins -c /data/valhalla.json /data/region.osm.pbf || echo "admins skipped"
             valhalla_build_tiles -c /data/valhalla.json /data/region.osm.pbf
             valhalla_build_extract -c /data/valhalla.json -v
+            rm -rf /data/valhalla_tiles/[0-9]*
           '
           sudo mv data/routing.tar "out/${{ matrix.id }}-routing.tar"
+          sudo rm -rf data/valhalla_tiles || true
+
+      - name: Split files over 1.9 GB (GitHub release limit is 2 GB per file)
+        run: |
+          cd out
+          for f in *; do
+            if [ "$(stat -c %s "$f")" -gt 1900000000 ]; then
+              split -b 1900M -d -a 2 "$f" "$f.part"
+              echo "$(stat -c %s "$f")" > "$f.size"
+              rm "$f"
+            fi
+          done
+          ls -la
 
       - name: Region info
         run: |
           python3 - <<'PY'
-          import json, os, osmium
+          import json, os, glob, osmium
           box = osmium.io.Reader("data/region.osm.pbf", osmium.osm.osm_entity_bits.NOTHING).header().box()
           rid = "${{ matrix.id }}"
           info = {"id": rid, "name": "${{ matrix.name }}",
@@ -113,7 +133,12 @@ jobs:
                   "parts": {}}
           for part, ext in [("map", "pmtiles"), ("search", "db"), ("routing", "tar")]:
               f = f"out/{rid}-{part}.{ext}"
-              if os.path.exists(f): info["parts"][part] = {"file": os.path.basename(f), "size": os.path.getsize(f)}
+              if os.path.exists(f):
+                  info["parts"][part] = {"file": os.path.basename(f), "size": os.path.getsize(f)}
+              elif os.path.exists(f + ".size"):
+                  chunks = sorted(os.path.basename(c) for c in glob.glob(f + ".part*"))
+                  info["parts"][part] = {"file": os.path.basename(f), "size": int(open(f + ".size").read()), "chunks": chunks}
+                  os.remove(f + ".size")
           json.dump(info, open(f"out/{rid}-info.json", "w"))
           print(info)
           PY
@@ -140,8 +165,13 @@ jobs:
           regions = []
           for f in sorted(glob.glob("*-info.json")):
               info = json.load(open(f))
-              info["parts"] = {k: v for k, v in info["parts"].items() if v["file"] in assets}
-              for v in info["parts"].values(): v["size"] = assets[v["file"]]
+              keep = {}
+              for k, v in info["parts"].items():
+                  if v.get("chunks"):
+                      if all(c in assets for c in v["chunks"]): keep[k] = v
+                  elif v["file"] in assets:
+                      v["size"] = assets[v["file"]]; keep[k] = v
+              info["parts"] = keep
               if info["parts"]: regions.append(info)
           manifest = {"version": 1, "updated": datetime.datetime.utcnow().strftime("%Y-%m-%d"),
                       "style": {"file": "style-pack.zip", "size": assets.get("style-pack.zip", 0)}, "regions": regions}
