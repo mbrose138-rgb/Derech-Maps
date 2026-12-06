@@ -12,11 +12,43 @@ object Routing {
     /** Van / camper size, so the route avoids low bridges and narrow roads. Null = ordinary car. */
     data class Vehicle(val heightM: Double, val widthM: Double)
 
+    /**
+     * Finds a downloaded routing pack covering both ends (set by the app). Null = no pack.
+     * [preferOffline] says whether to use it even when online (fully offline / "use downloaded").
+     */
+    @Volatile var localTar: ((Geo, Geo) -> java.io.File?)? = null
+    @Volatile var preferOffline: () -> Boolean = { false }
+    /** True when the last route came from the phone rather than the server. */
+    @Volatile var lastWasOffline = false; private set
+
     /** Returns the main route first, then up to two alternatives. */
     suspend fun route(
         from: Geo, to: Geo, mode: TravelMode, miles: Boolean, avoid: Avoid, alternates: Int = 2,
         vehicle: Vehicle? = null, excludePolygons: JSONArray? = null,
     ): List<Route> {
+        val req = request(from, to, mode, miles, avoid, alternates, vehicle, excludePolygons)
+        val tar = runCatching { localTar?.invoke(from, to) }.getOrNull()
+        val text = if (tar != null && (preferOffline() || Net.offline)) {
+            lastWasOffline = true
+            OfflineRouter.route(tar, offlineRequest(req))
+        } else try {
+            Net.post(VALHALLA, req.toString(), "application/json").also { lastWasOffline = false }
+        } catch (e: Exception) {
+            // No signal or server down: fall back to the downloaded routing pack if there is one
+            if (tar == null) throw e
+            lastWasOffline = true
+            OfflineRouter.route(tar, offlineRequest(req))
+        }
+        return parse(text, miles)
+    }
+
+    /** The phone has no elevation tiles, so don't ask for heights. */
+    private fun offlineRequest(req: JSONObject): String = JSONObject(req.toString()).apply { remove("elevation_interval") }.toString()
+
+    private fun request(
+        from: Geo, to: Geo, mode: TravelMode, miles: Boolean, avoid: Avoid, alternates: Int,
+        vehicle: Vehicle?, excludePolygons: JSONArray?,
+    ): JSONObject {
         val costingOptions = JSONObject()
         when (mode) {
             TravelMode.DRIVE -> costingOptions.put("auto", JSONObject()
@@ -45,8 +77,12 @@ object Routing {
             .put("directions_options", JSONObject().put("units", if (miles) "miles" else "kilometers").put("language", lang))
         if (mode != TravelMode.DRIVE) req.put("elevation_interval", Route.ELEVATION_STEP)
         if (excludePolygons != null && excludePolygons.length() > 0) req.put("exclude_polygons", excludePolygons)
-        val text = Net.post(VALHALLA, req.toString(), "application/json")
+        return req
+    }
+
+    private fun parse(text: String, miles: Boolean): List<Route> {
         val root = JSONObject(text)
+        root.optString("error").takeIf { it.isNotBlank() }?.let { throw java.io.IOException(it) }
         val out = ArrayList<Route>()
         root.optJSONObject("trip")?.let { out += parseTrip(it, miles) }
         root.optJSONArray("alternates")?.let { alts ->

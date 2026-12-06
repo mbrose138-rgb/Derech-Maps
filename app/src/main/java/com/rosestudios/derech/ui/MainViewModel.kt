@@ -160,6 +160,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var activeRoute by mutableIntStateOf(0); private set
     var routeLoading by mutableStateOf(false); private set
     var routeError by mutableStateOf<String?>(null); private set
+    /** The shown routes were planned on the phone from a downloaded pack. */
+    var routesOffline by mutableStateOf(false); private set
     var showSteps by mutableStateOf(false)
     var pickingFor by mutableStateOf<String?>(null) // "origin" / "destination" / "Home" / "Work" while search is used to pick
     var pendingStart = false // "Start" on the place card: start navigating as soon as the route is ready
@@ -189,6 +191,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         Net.offline = prefs.fullyOffline
+        com.rosestudios.derech.data.OfflineRouter.init(app)
+        Routing.localTar = { a, b -> offline.routingTarFor(a, b) }
+        Routing.preferOffline = { fullyOffline || useDownloaded || !offline.online() }
         navigator.gender = prefs.voiceGender; navigator.voiceName = prefs.voiceName; navigator.pauseMusic = prefs.pauseMusic
         navigator.onVoicesReady = { voiceOptions = navigator.voices(); engineOptions = navigator.engines() }
         if (prefs.ttsEngine.isNotBlank()) navigator.initEngine(prefs.ttsEngine)
@@ -554,8 +559,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val r = runCatching {
                 Routing.route(from, to, travelMode, miles, Routing.Avoid(avoidTolls, avoidMotorways, avoidFerries),
                     vehicle = vehicle(), excludePolygons = exclude)
-            }.getOrElse { e -> routeError = "Couldn't find a route (${shortError(e)})"; emptyList() }
+            }.getOrElse { e ->
+                val noPack = offline.routingTarFor(from, to) == null
+                routeError = if (noPack && (fullyOffline || !offline.online()))
+                    "You're offline. Download routes for this area in Offline areas to plan trips without signal"
+                else "Couldn't find a route (${shortError(e)})"
+                emptyList()
+            }
             routeLoading = false
+            routesOffline = r.isNotEmpty() && Routing.lastWasOffline
             if (r.isEmpty() && routeError == null) routeError = "No route found"
             routes = r; activeRoute = 0
             pushRoutes()
@@ -703,7 +715,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refreshPackStates()
     }
 
-    fun deleteRegion(r: PackRegion) {
+    fun deleteRegion(r: PackRegion) = viewModelScope.launch {
+        com.rosestudios.derech.data.OfflineRouter.close()
         r.parts.forEach { offline.delete(it) }
         styleJsonCache.clear(); refreshPackStates(); map?.refreshStyle()
         message = "${r.name} deleted"

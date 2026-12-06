@@ -186,6 +186,7 @@ private fun RouteSummary(vm: MainViewModel, r: Route) {
             add("Arrive ${Format.arrival(r.timeS)}")
             if (r.hasTolls) add("Has tolls")
             if (r.hasFerry) add("Includes a ferry")
+            if (vm.routesOffline) add("Offline route")
         }
         Text(notes.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
         val via = r.maneuvers.filter { it.street.isNotBlank() }.maxByOrNull { it.lengthM }?.street

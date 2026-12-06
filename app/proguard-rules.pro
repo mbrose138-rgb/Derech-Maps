@@ -9,3 +9,12 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.**
+
+# Offline routing (Valhalla JNI + Moshi reflection on its models)
+-keep class com.valhalla.** { *; }
+-keep class com.osrm.** { *; }
+-keep class kotlin.Metadata { *; }
+-keep class kotlin.reflect.** { *; }
+-dontwarn com.valhalla.**
+-dontwarn com.osrm.**
+-dontwarn kotlin.reflect.**

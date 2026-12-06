@@ -204,6 +204,18 @@ class OfflinePacks(private val ctx: Context) {
 
     fun usedBytes(): Long = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
+    // ---------- offline routes ----------
+
+    /** Downloaded routing pack covering both ends of a trip (smallest area first). */
+    fun routingTarFor(a: Geo, b: Geo): File? {
+        val m = cachedManifest() ?: return null
+        return m.regions.filter { it.contains(a) && it.contains(b) }
+            .sortedBy { (it.bbox[2] - it.bbox[0]) * (it.bbox[3] - it.bbox[1]) }
+            .firstNotNullOfOrNull { r ->
+                r.parts.firstOrNull { it.part == "routing" }?.takeIf { partState(it).installed }?.let { File(dir, it.file) }
+            }
+    }
+
     // ---------- offline map ----------
 
     /** Downloaded region whose map covers this point (smallest first, so a city pack beats a country pack). */

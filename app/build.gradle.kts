@@ -15,8 +15,8 @@ android {
         applicationId = "com.rosestudios.derech"
         minSdk = 26
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.4.0-stage1"
+        versionCode = 5
+        versionName = "0.4.0-stage2"
         buildConfigField("String", "TOMTOM_API_KEY", "\"$tomtomKey\"")
     }
 
@@ -68,4 +68,5 @@ dependencies {
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.maplibre.android)
+    implementation(libs.valhalla.mobile)
 }
