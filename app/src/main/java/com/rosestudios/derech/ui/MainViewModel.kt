@@ -729,7 +729,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         map?.setTraffic(trafficOn, tomtomKey)
     }
 
-    fun setVan(on: Boolean) { van = on; prefs.van = on; if (screen == Screen.DIRECTIONS) loadRoutes() }
+    fun setVanPref(on: Boolean) { van = on; prefs.van = on; if (screen == Screen.DIRECTIONS) loadRoutes() }
     fun setVanSize(heightM: Double, widthM: Double) {
         vanHeight = heightM.coerceIn(1.5, 5.0); vanWidth = widthM.coerceIn(1.5, 3.0)
         prefs.vanHeight = vanHeight; prefs.vanWidth = vanWidth
@@ -738,7 +738,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAvoidZonesPref(v: Boolean) { avoidZonesAlways = v; prefs.avoidZones = v; if (screen == Screen.DIRECTIONS) loadRoutes() }
     fun setAlongPref(v: Boolean) { alongAmenities = v; prefs.alongAmenities = v }
 
-    fun setVoiceGender(g: String) {
+    fun chooseVoiceGender(g: String) {
         voiceGender = g; prefs.voiceGender = g
         voiceName = ""; prefs.voiceName = ""
         navigator.gender = g; navigator.voiceName = ""; navigator.applyVoice(); navigator.test()

@@ -100,7 +100,7 @@ fun SettingsScreen(vm: MainViewModel, systemDark: Boolean, bottomPad: androidx.c
             item { SwitchRow(Icons.Filled.DirectionsBoat, "Avoid ferries", null, vm.avoidFerries) { vm.setAvoidFerriesPref(it) } }
 
             item { SectionTitle("Driving") }
-            item { SwitchRow(Icons.Filled.LocalShipping, "Van or camper", "Avoid low bridges and narrow roads", vm.van) { vm.setVan(it) } }
+            item { SwitchRow(Icons.Filled.LocalShipping, "Van or camper", "Avoid low bridges and narrow roads", vm.van) { vm.setVanPref(it) } }
             if (vm.van) item { VanSizeRow(vm) }
             item { SwitchRow(Icons.Filled.Warning, "Warn about emission zones", "Low-emission, clean-air and congestion zones such as London's ULEZ", vm.zoneWarnings) { vm.setZoneWarningsPref(it) } }
             item { SwitchRow(Icons.Filled.Block, "Always avoid emission zones", "Plan drives around them when possible", vm.avoidZonesAlways) { vm.setAvoidZonesPref(it) } }
@@ -111,7 +111,7 @@ fun SettingsScreen(vm: MainViewModel, systemDark: Boolean, bottomPad: androidx.c
             item { SectionTitle("Voice") }
             item {
                 ChoiceRow(Icons.Filled.RecordVoiceOver, "Voice", listOf("Female", "Male"), if (vm.voiceGender == "male") 1 else 0) {
-                    vm.setVoiceGender(if (it == 1) "male" else "female")
+                    vm.chooseVoiceGender(if (it == 1) "male" else "female")
                 }
             }
             item { VoicePicker(vm) }
