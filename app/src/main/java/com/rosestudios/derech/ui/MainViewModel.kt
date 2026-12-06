@@ -198,6 +198,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 heading = h; pushLocation()
                 val f = fix
                 if (locMode == LocMode.COMPASS && f != null && h != null && screen == Screen.MAP) map?.rotateWith(f.geo, h)
+                if (locMode == LocMode.COMPASS && h == null) { locMode = LocMode.CENTERED; map?.resetNorth() }
             }
         }
     }
@@ -289,7 +290,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun pushLocation() {
         val f = fix
         val course = progress?.courseDeg ?: f?.bearing
-        map?.setMyLocation(f?.geo, f?.accuracyM ?: 0f, heading, course)
+        // Only pass a heading while the compass is really sending readings (none on phones without one)
+        val h = if (tracker.headingFresh()) heading else null
+        map?.setMyLocation(f?.geo, f?.accuracyM ?: 0f, h, course, tracker.headingAccuracy.value)
     }
 
     fun myLocation() {
@@ -301,7 +304,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             LocMode.FREE -> { map?.moveTo(f.geo, maxOf(map?.zoom() ?: 15.0, 15.5)); lastCentre = f.geo; locMode = LocMode.CENTERED }
             LocMode.CENTERED -> {
                 val h = heading
-                if (h == null) { message = "This phone has no compass sensor"; return }
+                if (h == null || !tracker.headingFresh()) {
+                    message = if (tracker.hasCompass) "Compass not ready yet. Move the phone in a figure 8" else "This phone has no compass sensor"
+                    return
+                }
                 locMode = LocMode.COMPASS; map?.rotateWith(f.geo, h)
                 message = "Compass mode: the map turns with you"
             }

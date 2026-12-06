@@ -61,6 +61,7 @@ class MapController(private val ctx: Context, val view: MapView) {
     private var meGeo: Geo? = null
     private var meAccuracy = 0f
     private var meHeading: Float? = null
+    private var meHeadingAccuracy: Float? = null
     private var navArrow = false
     private var selected: Place? = null
     private var results: List<Place> = emptyList()
@@ -167,7 +168,9 @@ class MapController(private val ctx: Context, val view: MapView) {
     private fun addImages(s: Style) {
         s.addImage("pin-red", pinBitmap(Color.parseColor("#EA4335"), Color.parseColor("#B31412")))
         s.addImage("pin-dest", pinBitmap(Color.parseColor("#EA4335"), Color.parseColor("#B31412")))
-        s.addImage("heading-cone", coneBitmap())
+        s.addImage("cone-narrow", coneBitmap(40f))
+        s.addImage("cone-mid", coneBitmap(64f))
+        s.addImage("cone-wide", coneBitmap(100f))
         s.addImage("nav-arrow", navArrowBitmap())
         s.addImage("ic-water", badgeBitmap(Color.parseColor("#1A73E8"), "drop"))
         s.addImage("ic-wc", badgeBitmap(Color.parseColor("#8E24AA"), "WC"))
@@ -218,7 +221,7 @@ class MapController(private val ctx: Context, val view: MapView) {
     }
 
     /** Soft blue beam showing which way the phone faces. */
-    private fun coneBitmap(): Bitmap {
+    private fun coneBitmap(spreadDeg: Float): Bitmap {
         val s = dp(90f).toInt()
         val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
         val c = Canvas(b)
@@ -228,7 +231,7 @@ class MapController(private val ctx: Context, val view: MapView) {
         }
         val path = Path().apply {
             moveTo(cx, cy)
-            arcTo(0f, 0f, s.toFloat(), s.toFloat(), -90f - 32f, 64f, false)
+            arcTo(0f, 0f, s.toFloat(), s.toFloat(), -90f - spreadDeg / 2, spreadDeg, false)
             close()
         }
         c.drawPath(path, p)
@@ -346,7 +349,7 @@ class MapController(private val ctx: Context, val view: MapView) {
             PropertyFactory.circleStrokeColor("#4285F4"), PropertyFactory.circleStrokeOpacity(0.3f), PropertyFactory.circleStrokeWidth(1f),
             PropertyFactory.circlePitchAlignment(Property.CIRCLE_PITCH_ALIGNMENT_MAP)))
         s.addLayer(SymbolLayer("me-heading", "me").withProperties(
-            PropertyFactory.iconImage("heading-cone"), PropertyFactory.iconRotate(Expression.get("heading")),
+            PropertyFactory.iconImage(Expression.get("cone")), PropertyFactory.iconRotate(Expression.get("heading")),
             PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
             PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP),
             PropertyFactory.iconAllowOverlap(true), PropertyFactory.iconIgnorePlacement(true)
@@ -370,8 +373,9 @@ class MapController(private val ctx: Context, val view: MapView) {
 
     // ---------- location ----------
 
-    fun setMyLocation(geo: Geo?, accuracy: Float, heading: Float?, course: Float?) {
+    fun setMyLocation(geo: Geo?, accuracy: Float, heading: Float?, course: Float?, headingAccuracy: Float? = null) {
         meGeo = geo; meAccuracy = accuracy; meHeading = if (navArrow) course ?: heading else heading
+        meHeadingAccuracy = headingAccuracy
         drawMe()
     }
 
@@ -392,6 +396,9 @@ class MapController(private val ctx: Context, val view: MapView) {
         if (g == null) { src.setGeoJson(empty()); return }
         val f = Feature.fromGeometry(Point.fromLngLat(g.lon, g.lat))
         meHeading?.let { f.addNumberProperty("heading", it); f.addNumberProperty("course", it) }
+        // Beam width follows compass accuracy, like Google: narrow when sure, wide when not
+        val acc = meHeadingAccuracy ?: 30f
+        f.addStringProperty("cone", when { acc <= 20f -> "cone-narrow"; acc <= 40f -> "cone-mid"; else -> "cone-wide" })
         if (meHeading == null) f.addNumberProperty("course", 0)
         src.setGeoJson(FeatureCollection.fromFeatures(listOf(f)))
         updateAccuracyRadius()
