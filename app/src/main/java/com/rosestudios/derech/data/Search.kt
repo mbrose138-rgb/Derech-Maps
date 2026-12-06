@@ -53,7 +53,7 @@ object Search {
         "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     )
 
-    private suspend fun overpass(q: String): String {
+    suspend fun overpass(q: String): String {
         var last: Exception? = null
         for (url in OVERPASS_SERVERS) {
             try {

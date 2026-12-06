@@ -52,6 +52,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rosestudios.derech.data.Format
 import com.rosestudios.derech.data.Route
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material.icons.filled.Wc
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -187,6 +190,7 @@ private fun RouteSummary(vm: MainViewModel, r: Route) {
         Text(notes.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
         val via = r.maneuvers.filter { it.street.isNotBlank() }.maxByOrNull { it.lengthM }?.street
         if (via != null) Text("via $via", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        RouteExtras(vm)
         if (vm.travelMode != TravelMode.DRIVE && r.elevation.size > 2)
             ElevationChart(r.elevation, Route.ELEVATION_STEP, vm.miles, Modifier.padding(top = 10.dp))
         if (vm.travelMode == TravelMode.HIKE) Text("Hiking route: uses trails and paths of every difficulty. Check the weather and trail conditions before you go.",
@@ -404,5 +408,68 @@ private fun StopRow(name: String, time: Long, track: String, color: androidx.com
             if (track.isNotBlank()) Text("Platform $track", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text(clock(time), style = MaterialTheme.typography.titleSmall)
+    }
+}
+
+
+/** Emission-zone warning, van note, water and toilets, and wind for cyclists. */
+@Composable
+private fun RouteExtras(vm: MainViewModel) {
+    val cs = MaterialTheme.colorScheme
+    val hit = vm.zoneHit
+    if (vm.travelMode == TravelMode.DRIVE && hit != null) {
+        Surface(shape = RoundedCornerShape(12.dp), color = GColors.TrafficRed.copy(alpha = 0.12f), modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+            Row(Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Warning, null, tint = GColors.TrafficRed, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Enters ${hit.zone.name}", style = MaterialTheme.typography.titleSmall, color = GColors.TrafficRed)
+                    Text("Charges may apply. Check your vehicle with the operator.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                }
+                androidx.compose.material3.TextButton(onClick = { vm.avoidZones() }) { Text("Avoid") }
+            }
+        }
+    } else if (vm.travelMode == TravelMode.DRIVE && (vm.avoidingZones || vm.avoidZonesAlways) && vm.zones.isNotEmpty()) {
+        Text("Avoiding low-emission zones", style = MaterialTheme.typography.bodySmall, color = GColors.Green, modifier = Modifier.padding(top = 6.dp))
+    }
+    if (vm.travelMode == TravelMode.DRIVE && vm.van) Text(
+        "Van route: avoids limits under ${"%.1f".format(vm.vanHeight)} m high or ${"%.1f".format(vm.vanWidth)} m wide",
+        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+    if (vm.travelMode != TravelMode.DRIVE && vm.along.isNotEmpty()) {
+        val water = vm.along.count { it.kind == "water" }; val wc = vm.along.count { it.kind == "toilets" }
+        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.WaterDrop, null, tint = GColors.Blue, modifier = Modifier.size(18.dp))
+            Text(" $water drinking water", style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.width(12.dp))
+            Icon(Icons.Filled.Wc, null, tint = androidx.compose.ui.graphics.Color(0xFF8E24AA), modifier = Modifier.size(18.dp))
+            Text(" $wc toilets on the way", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    vm.wind?.let { w -> if (vm.travelMode == TravelMode.CYCLE) WindCard(vm, w) }
+}
+
+@Composable
+private fun WindCard(vm: MainViewModel, w: com.rosestudios.derech.data.Wind) {
+    val cs = MaterialTheme.colorScheme
+    val r = vm.routes.getOrNull(vm.activeRoute) ?: return
+    val (head, tail, _) = w.along(r.shape)
+    val speed = if (vm.miles) "${(w.speedKmh / 1.609).toInt()} mph" else "${w.speedKmh.toInt()} km/h"
+    val gust = if (vm.miles) "${(w.gustKmh / 1.609).toInt()}" else "${w.gustKmh.toInt()}"
+    val feel = when {
+        w.speedKmh < 8 -> "Light wind"
+        head > 0.5 -> "Mostly headwind (${(head * 100).toInt()}% of the ride)"
+        tail > 0.5 -> "Mostly tailwind (${(tail * 100).toInt()}% of the ride)"
+        else -> "Mostly crosswind"
+    }
+    Surface(shape = RoundedCornerShape(12.dp), color = cs.surfaceContainerHigh, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Navigation, "Wind direction", tint = cs.primary, modifier = Modifier.size(26.dp).rotateDeg(w.towardsDeg.toFloat()))
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Text("Wind $speed from ${com.rosestudios.derech.data.Weather.compass(w.fromDeg)}, gusts $gust", style = MaterialTheme.typography.titleSmall)
+                Text("$feel · ${w.tempC.toInt()}°C", style = MaterialTheme.typography.bodySmall,
+                    color = if (head > 0.5 && w.speedKmh >= 15) GColors.TrafficRed else cs.onSurfaceVariant)
+            }
+        }
     }
 }

@@ -26,6 +26,15 @@ import com.rosestudios.derech.data.Transit
 import com.rosestudios.derech.data.TransitItinerary
 import com.rosestudios.derech.data.DepartureBoard
 import com.rosestudios.derech.data.TravelMode
+import com.rosestudios.derech.data.Amenity
+import com.rosestudios.derech.data.AlongRoute
+import com.rosestudios.derech.data.Emergency
+import com.rosestudios.derech.data.Weather
+import com.rosestudios.derech.data.Wind
+import com.rosestudios.derech.data.Zone
+import com.rosestudios.derech.data.ZoneHit
+import com.rosestudios.derech.data.Zones
+import com.rosestudios.derech.nav.VoiceOption
 import com.rosestudios.derech.nav.TransitGuide
 import com.rosestudios.derech.nav.TransitProgress
 import com.rosestudios.derech.map.MapController
@@ -35,7 +44,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-enum class Screen { MAP, SEARCH, DIRECTIONS, NAVIGATING, SAVED, SETTINGS }
+enum class Screen { MAP, SEARCH, DIRECTIONS, NAVIGATING, SAVED, SETTINGS, EMERGENCY }
 enum class Tab { EXPLORE, SAVED, SETTINGS }
 /** Location button: free map -> follow you -> compass (map turns with the phone). */
 enum class LocMode { FREE, CENTERED, COMPASS }
@@ -62,6 +71,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var userTomtomKey by mutableStateOf(prefs.tomtomKey); private set
     var keepScreenOn by mutableStateOf(prefs.keepScreenOn); private set
     var hikingTrails by mutableStateOf(prefs.hikingTrails); private set
+    var van by mutableStateOf(prefs.van); private set
+    var vanHeight by mutableStateOf(prefs.vanHeight); private set
+    var vanWidth by mutableStateOf(prefs.vanWidth); private set
+    var zoneWarnings by mutableStateOf(prefs.zoneWarnings); private set
+    var avoidZonesAlways by mutableStateOf(prefs.avoidZones); private set
+    var alongAmenities by mutableStateOf(prefs.alongAmenities); private set
+    var voiceGender by mutableStateOf(prefs.voiceGender); private set
+    var voiceName by mutableStateOf(prefs.voiceName); private set
+    var ttsEngine by mutableStateOf(prefs.ttsEngine); private set
+    var pauseMusic by mutableStateOf(prefs.pauseMusic); private set
+    var voiceOptions by mutableStateOf<List<VoiceOption>>(emptyList()); private set
+    var engineOptions by mutableStateOf<List<Pair<String, String>>>(emptyList()); private set
+
+    // route extras
+    var zones by mutableStateOf<List<Zone>>(emptyList()); private set
+    var zoneHit by mutableStateOf<ZoneHit?>(null); private set
+    var avoidingZones by mutableStateOf(false); private set
+    var zoneAheadM by mutableStateOf<Double?>(null); private set
+    var along by mutableStateOf<List<Amenity>>(emptyList()); private set
+    var wind by mutableStateOf<Wind?>(null); private set
+
+    // emergency
+    var emergencyAddress by mutableStateOf(prefs.lastAddress); private set
+    var emergencyHospital by mutableStateOf<Emergency.Hospital?>(null); private set
+    var emergencyLoading by mutableStateOf(false); private set
+    private var screenBeforeEmergency = Screen.MAP
 
     // ----- app state -----
     var mode by mutableStateOf(prefs.appMode); private set
@@ -134,6 +169,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val work: SavedPlace? get() = saved.firstOrNull { it.label == "Work" }
 
     init {
+        navigator.gender = prefs.voiceGender; navigator.voiceName = prefs.voiceName; navigator.pauseMusic = prefs.pauseMusic
+        navigator.onVoicesReady = { voiceOptions = navigator.voices(); engineOptions = navigator.engines() }
+        if (prefs.ttsEngine.isNotBlank()) navigator.initEngine(prefs.ttsEngine)
         viewModelScope.launch { tracker.fix.collect { f -> fix = f; onFix(f) } }
         viewModelScope.launch {
             tracker.heading.collect { h ->
@@ -220,6 +258,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pushLocation()
         if (f == null) return
         if (!centredOnce && screen == Screen.MAP && selected == null) { centredOnce = true; map?.moveTo(f.geo, 15.5) }
+        prefetchHospitals(f.geo)
         // Follow mode: keep the blue dot in the middle as you move
         if (locMode == LocMode.CENTERED && screen == Screen.MAP && (lastCentre?.distanceTo(f.geo) ?: 99.0) > 8) { lastCentre = f.geo; map?.moveTo(f.geo) }
         if (screen == Screen.NAVIGATING) navStep(f)
@@ -273,6 +312,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             showLayers -> showLayers = false
             showSteps -> showSteps = false
             showItinerary -> showItinerary = false
+            screen == Screen.EMERGENCY -> screen = screenBeforeEmergency
             screen == Screen.NAVIGATING -> stopNavigation()
             screen == Screen.SEARCH -> {
                 screen = when (pickingFor) { "origin", "destination" -> Screen.DIRECTIONS; "Home", "Work" -> Screen.SAVED; else -> Screen.MAP }
@@ -450,6 +490,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         destination = p; origin = null
         routes = emptyList(); activeRoute = 0; routeError = null; showSteps = false
         itineraries = emptyList(); activeItinerary = 0; showItinerary = false
+        avoidingZones = false; zoneHit = null; along = emptyList(); wind = null
         screen = Screen.DIRECTIONS
         loadRoutes()
     }
@@ -473,15 +514,57 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         itineraries = emptyList()
         viewModelScope.launch {
             routeLoading = true; routeError = null
+            val drive = travelMode == TravelMode.DRIVE
+            val exclude = if (drive && (avoidingZones || avoidZonesAlways) && zones.isNotEmpty()) Zones.toExclude(zones) else null
             val r = runCatching {
-                Routing.route(from, to, travelMode, miles, Routing.Avoid(avoidTolls, avoidMotorways, avoidFerries))
+                Routing.route(from, to, travelMode, miles, Routing.Avoid(avoidTolls, avoidMotorways, avoidFerries),
+                    vehicle = vehicle(), excludePolygons = exclude)
             }.getOrElse { e -> routeError = "Couldn't find a route (${shortError(e)})"; emptyList() }
             routeLoading = false
             if (r.isEmpty() && routeError == null) routeError = "No route found"
             routes = r; activeRoute = 0
             pushRoutes()
             r.firstOrNull()?.let { map?.fit(it.shape, top = 520, bottom = 700) }
+            r.getOrNull(0)?.let { routeExtras(it, firstLoad = exclude == null) }
             if (pendingStart) { pendingStart = false; if (r.isNotEmpty()) startNavigation() }
+        }
+    }
+
+    private fun vehicle(): Routing.Vehicle? = if (travelMode == TravelMode.DRIVE && van) Routing.Vehicle(vanHeight, vanWidth) else null
+
+    /** Zones for driving; water, toilets and wind for walks, hikes and rides. */
+    private fun routeExtras(r: Route, firstLoad: Boolean) {
+        along = emptyList(); wind = null; map?.setAlong(emptyList())
+        if (travelMode == TravelMode.DRIVE) {
+            if (!zoneWarnings && !avoidZonesAlways) { zoneHit = null; map?.setZones(emptyList()); return }
+            viewModelScope.launch {
+                val z = runCatching { Zones.around(r.shape) }.getOrDefault(zones)
+                zones = z
+                map?.setZones(z)
+                zoneHit = Zones.firstEntry(r.shape, z)
+                // "Always avoid": plan again around the zones the first time we learn about them
+                if (avoidZonesAlways && firstLoad && zoneHit != null && z.isNotEmpty()) loadRoutes()
+            }
+        } else {
+            zoneHit = null; map?.setZones(emptyList())
+            if (alongAmenities && r.lengthM > 1200) viewModelScope.launch {
+                val a = runCatching { AlongRoute.waterAndToilets(r.shape) }.getOrDefault(emptyList())
+                along = a; map?.setAlong(a)
+            }
+            if (travelMode == TravelMode.CYCLE) viewModelScope.launch {
+                wind = runCatching { Weather.windAt(r.shape[r.shape.size / 2]) }.getOrNull()
+            }
+        }
+    }
+
+    /** "Avoid zone" button: plan the drive again around low-emission / congestion zones. */
+    fun avoidZones() {
+        if (zones.isEmpty()) return
+        avoidingZones = true
+        loadRoutes()
+        viewModelScope.launch {
+            delay(4000)
+            if (zoneHit != null) message = "Your destination is inside the zone, so it can't be avoided completely"
         }
     }
 
@@ -511,7 +594,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         else -> e.message?.substringBefore(':')?.take(40) ?: "error"
     }
 
-    fun chooseRoute(i: Int) { if (i in routes.indices) { activeRoute = i; pushRoutes() } }
+    fun chooseRoute(i: Int) {
+        if (i !in routes.indices) return
+        activeRoute = i; pushRoutes()
+        zoneHit = Zones.firstEntry(routes[i].shape, zones)
+    }
 
     private fun pushRoutes() {
         val show = screen == Screen.DIRECTIONS || screen == Screen.NAVIGATING
@@ -533,6 +620,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun closeDirections() {
         screen = Screen.MAP; routes = emptyList(); showSteps = false
         itineraries = emptyList(); showItinerary = false
+        zoneHit = null; along = emptyList(); wind = null; map?.setZones(emptyList()); map?.setAlong(emptyList())
         pushRoutes()
         selected?.let { map?.moveTo(it.geo) }
     }
@@ -592,6 +680,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val p = navigator.update(f, miles) ?: return
         progress = p
+        val hit = zoneHit
+        val r0 = routes.firstOrNull()
+        zoneAheadM = if (hit != null && r0 != null && travelMode == TravelMode.DRIVE && zoneWarnings) {
+            val total = r0.shape.zipWithNext().sumOf { (a, b) -> a.distanceTo(b) }
+            (hit.distanceAlongM - (total - p.remainingM)).takeIf { it in 0.0..1500.0 }
+        } else null
+        zoneAheadM?.let { d -> if (d < 900) navigator.speak("In ${com.rosestudios.derech.data.Format.distance(d, miles)}, you enter the ${hit?.zone?.name}. Charges may apply.", "zone") }
         pushLocation()
         if (following) map?.follow(p.snapped.takeIf { p.offRouteM < 30 } ?: f.geo, p.courseDeg ?: f.bearing, travelMode == TravelMode.DRIVE, f.speedMps)
         if (p.arrived) { message = "You have arrived"; viewModelScope.launch { delay(4000); if (screen == Screen.NAVIGATING) stopNavigation() } }
@@ -601,9 +696,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             lastReroute = System.currentTimeMillis()
             val to = destination?.geo ?: return
             viewModelScope.launch {
-                val r = runCatching { Routing.route(f.geo, to, travelMode, miles, Routing.Avoid(avoidTolls, avoidMotorways, avoidFerries), alternates = 0) }.getOrNull()
+                val ex = if (travelMode == TravelMode.DRIVE && (avoidingZones || avoidZonesAlways) && zones.isNotEmpty()) Zones.toExclude(zones) else null
+                val r = runCatching { Routing.route(f.geo, to, travelMode, miles, Routing.Avoid(avoidTolls, avoidMotorways, avoidFerries), alternates = 0,
+                    vehicle = vehicle(), excludePolygons = ex) }.getOrNull()
                 r?.firstOrNull()?.let { nr ->
                     routes = listOf(nr); navigator.start(nr); pushRoutes()
+                    zoneHit = Zones.firstEntry(nr.shape, zones)
                     navigator.speak("Rerouting")
                 }
             }
@@ -629,6 +727,68 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (on && tomtomKey.isBlank()) { message = "Add a TomTom key in Settings to see live traffic"; return }
         if (m == AppMode.DRIVING) { trafficDriving = on; prefs.trafficInDriving = on } else { trafficWalking = on; prefs.trafficInWalking = on }
         map?.setTraffic(trafficOn, tomtomKey)
+    }
+
+    fun setVan(on: Boolean) { van = on; prefs.van = on; if (screen == Screen.DIRECTIONS) loadRoutes() }
+    fun setVanSize(heightM: Double, widthM: Double) {
+        vanHeight = heightM.coerceIn(1.5, 5.0); vanWidth = widthM.coerceIn(1.5, 3.0)
+        prefs.vanHeight = vanHeight; prefs.vanWidth = vanWidth
+    }
+    fun setZoneWarningsPref(v: Boolean) { zoneWarnings = v; prefs.zoneWarnings = v }
+    fun setAvoidZonesPref(v: Boolean) { avoidZonesAlways = v; prefs.avoidZones = v; if (screen == Screen.DIRECTIONS) loadRoutes() }
+    fun setAlongPref(v: Boolean) { alongAmenities = v; prefs.alongAmenities = v }
+
+    fun setVoiceGender(g: String) {
+        voiceGender = g; prefs.voiceGender = g
+        voiceName = ""; prefs.voiceName = ""
+        navigator.gender = g; navigator.voiceName = ""; navigator.applyVoice(); navigator.test()
+    }
+    fun chooseVoice(name: String) {
+        voiceName = name; prefs.voiceName = name
+        navigator.voiceName = name; navigator.applyVoice(); navigator.test()
+    }
+    fun chooseEngine(pkg: String) {
+        ttsEngine = pkg; prefs.ttsEngine = pkg
+        voiceName = ""; prefs.voiceName = ""; navigator.voiceName = ""
+        voiceOptions = emptyList()
+        navigator.initEngine(pkg)
+    }
+    fun setPauseMusicPref(v: Boolean) { pauseMusic = v; prefs.pauseMusic = v; navigator.pauseMusic = v }
+    fun testVoice() { navigator.test() }
+    fun refreshVoices() { voiceOptions = navigator.voices(); engineOptions = navigator.engines() }
+
+    // ---------- emergency ----------
+
+    fun openEmergency() {
+        if (screen != Screen.EMERGENCY) screenBeforeEmergency = screen
+        screen = Screen.EMERGENCY
+        val f = fix
+        // Offline first: last saved hospitals and address
+        if (f != null) emergencyHospital = Emergency.best(Emergency.fromJson(prefs.hospitalsCache), f.geo)
+        if (f == null) return
+        viewModelScope.launch {
+            emergencyLoading = true
+            runCatching { Search.reverse(f.geo) }.getOrNull()?.let { a ->
+                val addr = a.address.ifBlank { a.name }
+                if (addr.isNotBlank()) { emergencyAddress = addr; prefs.lastAddress = addr }
+            }
+            runCatching { Emergency.hospitals(f.geo) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { list ->
+                prefs.hospitalsCache = Emergency.toJson(list)
+                emergencyHospital = Emergency.best(list, f.geo)
+            }
+            emergencyLoading = false
+        }
+    }
+
+    /** Save nearby hospitals while online so the emergency card works later without signal. */
+    private var hospitalsPrefetched = false
+    private fun prefetchHospitals(g: Geo) {
+        if (hospitalsPrefetched) return
+        hospitalsPrefetched = true
+        viewModelScope.launch {
+            delay(8000)
+            runCatching { Emergency.hospitals(g) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { prefs.hospitalsCache = Emergency.toJson(it) }
+        }
     }
 
     fun setHiking(on: Boolean) { hikingTrails = on; prefs.hikingTrails = on; map?.setHikingTrails(on) }

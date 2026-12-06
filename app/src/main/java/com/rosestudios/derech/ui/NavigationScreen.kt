@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Traffic
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -68,6 +69,14 @@ fun BoxScope.NavigationScreen(vm: MainViewModel) {
                         next?.let { it.street.ifBlank { it.instruction } } ?: (vm.destination?.name ?: ""),
                         fontSize = if (driving) 17.sp else 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+        }
+        vm.zoneAheadM?.let { d ->
+            Surface(color = GColors.TrafficRed, contentColor = Color.White, shape = RoundedCornerShape(12.dp), modifier = Modifier.padding(top = 6.dp)) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Warning, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+                    Text("${vm.zoneHit?.zone?.name ?: "Zone"} in ${Format.distance(d, vm.miles)}", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

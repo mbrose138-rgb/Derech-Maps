@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Work
@@ -48,6 +49,16 @@ fun SavedScreen(vm: MainViewModel, bottomPad: androidx.compose.ui.unit.Dp) {
     Surface(color = cs.background, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.statusBarsPadding(), contentPadding = PaddingValues(bottom = bottomPad + 16.dp)) {
             item { Text("Saved", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp)) }
+            item {
+                Row(Modifier.fillMaxWidth().clickable { vm.openEmergency() }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconBadge(Icons.Filled.LocalHospital, tint = androidx.compose.ui.graphics.Color.White, bg = GColors.TrafficRed)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Emergency info", style = MaterialTheme.typography.bodyLarge)
+                        Text("Your exact location, nearest address and hospital. Works offline", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                }
+            }
             item {
                 LabelRow(vm, Icons.Filled.Home, "Home", vm.home)
                 LabelRow(vm, Icons.Filled.Work, "Work", vm.work)

@@ -52,6 +52,42 @@ class Prefs(ctx: Context) {
     var hikingTrails: Boolean
         get() = sp.getBoolean("hikingTrails", false)
         set(v) = sp.edit().putBoolean("hikingTrails", v).apply()
+    var van: Boolean
+        get() = sp.getBoolean("van", false)
+        set(v) = sp.edit().putBoolean("van", v).apply()
+    var vanHeight: Double
+        get() = sp.getFloat("vanHeight", 2.6f).toDouble()
+        set(v) = sp.edit().putFloat("vanHeight", v.toFloat()).apply()
+    var vanWidth: Double
+        get() = sp.getFloat("vanWidth", 2.1f).toDouble()
+        set(v) = sp.edit().putFloat("vanWidth", v.toFloat()).apply()
+    var zoneWarnings: Boolean
+        get() = sp.getBoolean("zoneWarnings", true)
+        set(v) = sp.edit().putBoolean("zoneWarnings", v).apply()
+    var avoidZones: Boolean
+        get() = sp.getBoolean("avoidZones", false)
+        set(v) = sp.edit().putBoolean("avoidZones", v).apply()
+    var alongAmenities: Boolean
+        get() = sp.getBoolean("alongAmenities", true)
+        set(v) = sp.edit().putBoolean("alongAmenities", v).apply()
+    var voiceGender: String
+        get() = sp.getString("voiceGender", "female") ?: "female"
+        set(v) = sp.edit().putString("voiceGender", v).apply()
+    var voiceName: String
+        get() = sp.getString("voiceName", "") ?: ""
+        set(v) = sp.edit().putString("voiceName", v).apply()
+    var ttsEngine: String
+        get() = sp.getString("ttsEngine", "") ?: ""
+        set(v) = sp.edit().putString("ttsEngine", v).apply()
+    var pauseMusic: Boolean
+        get() = sp.getBoolean("pauseMusic", false)
+        set(v) = sp.edit().putBoolean("pauseMusic", v).apply()
+    var hospitalsCache: String
+        get() = sp.getString("hospitals", "[]") ?: "[]"
+        set(v) = sp.edit().putString("hospitals", v).apply()
+    var lastAddress: String
+        get() = sp.getString("lastAddress", "") ?: ""
+        set(v) = sp.edit().putString("lastAddress", v).apply()
     var tomtomKey: String
         get() = sp.getString("tomtomKey", "") ?: ""
         set(v) = sp.edit().putString("tomtomKey", v.trim()).apply()

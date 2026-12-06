@@ -107,6 +107,7 @@ fun DerechRoot(vm: MainViewModel) {
                     }
                 }
             }
+            Screen.EMERGENCY -> EmergencyScreen(vm)
             Screen.SAVED, Screen.SETTINGS -> {
                 Column(Modifier.fillMaxSize()) {
                     Box(Modifier.weight(1f)) {

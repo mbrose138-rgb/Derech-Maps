@@ -29,6 +29,14 @@ import androidx.compose.material.icons.filled.ScreenLockPortrait
 import androidx.compose.material.icons.filled.SquareFoot
 import androidx.compose.material.icons.filled.Traffic
 import androidx.compose.material.icons.filled.AddRoad
+import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material.icons.filled.MusicOff
+import androidx.compose.material.icons.filled.LocalHospital
+import androidx.compose.material.icons.filled.SettingsVoice
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -90,6 +98,42 @@ fun SettingsScreen(vm: MainViewModel, systemDark: Boolean, bottomPad: androidx.c
             item { SwitchRow(Icons.Filled.AddRoad, "Avoid motorways", null, vm.avoidMotorways) { vm.setAvoidMotorwaysPref(it) } }
             item { SwitchRow(Icons.Filled.Paid, "Avoid tolls", null, vm.avoidTolls) { vm.setAvoidTollsPref(it) } }
             item { SwitchRow(Icons.Filled.DirectionsBoat, "Avoid ferries", null, vm.avoidFerries) { vm.setAvoidFerriesPref(it) } }
+
+            item { SectionTitle("Driving") }
+            item { SwitchRow(Icons.Filled.LocalShipping, "Van or camper", "Avoid low bridges and narrow roads", vm.van) { vm.setVan(it) } }
+            if (vm.van) item { VanSizeRow(vm) }
+            item { SwitchRow(Icons.Filled.Warning, "Warn about emission zones", "Low-emission, clean-air and congestion zones such as London's ULEZ", vm.zoneWarnings) { vm.setZoneWarningsPref(it) } }
+            item { SwitchRow(Icons.Filled.Block, "Always avoid emission zones", "Plan drives around them when possible", vm.avoidZonesAlways) { vm.setAvoidZonesPref(it) } }
+
+            item { SectionTitle("Walking, hiking and cycling") }
+            item { SwitchRow(Icons.Filled.WaterDrop, "Water and toilets on the way", "Shown on walks, hikes and rides over about 1 km", vm.alongAmenities) { vm.setAlongPref(it) } }
+
+            item { SectionTitle("Voice") }
+            item {
+                ChoiceRow(Icons.Filled.RecordVoiceOver, "Voice", listOf("Female", "Male"), if (vm.voiceGender == "male") 1 else 0) {
+                    vm.setVoiceGender(if (it == 1) "male" else "female")
+                }
+            }
+            item { VoicePicker(vm) }
+            item { SwitchRow(Icons.Filled.MusicOff, "Pause music while speaking", "Off: music is turned down instead", vm.pauseMusic) { vm.setPauseMusicPref(it) } }
+            item {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                Row(Modifier.padding(start = 54.dp, end = 16.dp)) {
+                    TextButton(onClick = { vm.testVoice() }) { Text("Test voice") }
+                    TextButton(onClick = { open(ctx, "https://f-droid.org/packages/org.woheller69.ttsengine/") }) { Text("Get natural AI voices") }
+                }
+                Text("For realistic voices, install SherpaTTS (free, works offline, uses Piper AI voices), then pick it below as the voice engine.",
+                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 70.dp, end = 16.dp, bottom = 8.dp))
+            }
+
+            item { SectionTitle("Safety") }
+            item {
+                Row(Modifier.fillMaxWidth().clickable { vm.openEmergency() }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.LocalHospital, null, tint = com.rosestudios.derech.ui.theme.GColors.TrafficRed, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(20.dp))
+                    Text("Emergency info", style = MaterialTheme.typography.bodyLarge)
+                }
+            }
 
             item { SectionTitle("Live traffic") }
             item { SwitchRow(Icons.Filled.Traffic, "Traffic in driving mode", "Green, orange and red roads from TomTom", vm.trafficDriving) { on ->
@@ -185,6 +229,67 @@ fun ChoiceRow(icon: ImageVector, title: String, options: List<String>, selected:
             Row(Modifier.fillMaxWidth().clickable { onPick(i); open = false }.padding(start = 54.dp, end = 16.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(selected = i == selected, onClick = { onPick(i); open = false })
                 Text(o, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun VanSizeRow(vm: MainViewModel) {
+    var h by remember { mutableStateOf("%.1f".format(vm.vanHeight)) }
+    var w by remember { mutableStateOf("%.1f".format(vm.vanWidth)) }
+    Row(Modifier.padding(start = 58.dp, end = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(h, { h = it }, label = { Text("Height (m)") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(8.dp))
+        OutlinedTextField(w, { w = it }, label = { Text("Width (m)") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+        TextButton(onClick = {
+            vm.setVanSize(h.replace(',', '.').toDoubleOrNull() ?: vm.vanHeight, w.replace(',', '.').toDoubleOrNull() ?: vm.vanWidth)
+            vm.message = "Van size saved"
+        }) { Text("Save") }
+    }
+}
+
+/** Speech engine and voice list (Google, SherpaTTS, RHVoice... whatever the phone has). */
+@Composable
+private fun VoicePicker(vm: MainViewModel) {
+    val cs = MaterialTheme.colorScheme
+    var openVoices by remember { mutableStateOf(false) }
+    var openEngines by remember { mutableStateOf(false) }
+    Column {
+        Row(Modifier.fillMaxWidth().clickable { vm.refreshVoices(); openEngines = !openEngines }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.SettingsVoice, null, tint = cs.primary, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(20.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Voice engine", style = MaterialTheme.typography.bodyLarge)
+                Text(vm.engineOptions.firstOrNull { it.first == vm.ttsEngine }?.second ?: "Phone default", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+        }
+        if (openEngines) (listOf("" to "Phone default") + vm.engineOptions).forEach { (pkg, label) ->
+            Row(Modifier.fillMaxWidth().clickable { vm.chooseEngine(pkg); openEngines = false }.padding(start = 54.dp, end = 16.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = pkg == vm.ttsEngine, onClick = { vm.chooseEngine(pkg); openEngines = false })
+                Text(label, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        Row(Modifier.fillMaxWidth().clickable { vm.refreshVoices(); openVoices = !openVoices }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Tune, null, tint = cs.primary, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(20.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Choose a specific voice", style = MaterialTheme.typography.bodyLarge)
+                Text(vm.voiceOptions.firstOrNull { it.name == vm.voiceName }?.label ?: "Automatic (${vm.voiceGender})",
+                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+        }
+        if (openVoices) {
+            if (vm.voiceOptions.isEmpty()) Text("No voices found for your language in this engine", style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 70.dp, bottom = 8.dp))
+            vm.voiceOptions.take(40).forEach { v ->
+                Row(Modifier.fillMaxWidth().clickable { vm.chooseVoice(v.name) }.padding(start = 54.dp, end = 16.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = v.name == vm.voiceName, onClick = { vm.chooseVoice(v.name) })
+                    Text(v.label, style = MaterialTheme.typography.bodyMedium)
+                }
             }
         }
     }

@@ -14,6 +14,10 @@ import com.rosestudios.derech.data.Geo
 import com.rosestudios.derech.data.Place
 import com.rosestudios.derech.data.Route
 import com.rosestudios.derech.data.TransitItinerary
+import com.rosestudios.derech.data.Amenity
+import com.rosestudios.derech.data.Zone
+import org.maplibre.geojson.Polygon
+import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -67,6 +71,8 @@ class MapController(private val ctx: Context, val view: MapView) {
     private var transit: TransitItinerary? = null
     private var hikingOn = false
     private var lastRotate = 0L
+    private var zones: List<Zone> = emptyList()
+    private var along: List<Amenity> = emptyList()
 
     var onMapClick: (Geo) -> Unit = {}
     var onMapLongClick: (Geo) -> Unit = {}
@@ -147,6 +153,8 @@ class MapController(private val ctx: Context, val view: MapView) {
         s.addImage("pin-dest", pinBitmap(Color.parseColor("#EA4335"), Color.parseColor("#B31412")))
         s.addImage("heading-cone", coneBitmap())
         s.addImage("nav-arrow", navArrowBitmap())
+        s.addImage("ic-water", badgeBitmap(Color.parseColor("#1A73E8"), "drop"))
+        s.addImage("ic-wc", badgeBitmap(Color.parseColor("#8E24AA"), "WC"))
     }
 
     /** Google's red teardrop pin with a dark dot. */
@@ -166,6 +174,30 @@ class MapController(private val ctx: Context, val view: MapView) {
         c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill })
         c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = stroke; setStyle(Paint.Style.STROKE); strokeWidth = dp(1.2f) })
         c.drawCircle(cx, cy, r * 0.36f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#7A0C0B") })
+        return b
+    }
+
+    /** Small round badge: a water drop or "WC" on a coloured circle with a white ring. */
+    private fun badgeBitmap(color: Int, what: String): Bitmap {
+        val s = dp(26f).toInt()
+        val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        val r = s / 2f
+        c.drawCircle(r, r, r - dp(1f), Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.WHITE })
+        c.drawCircle(r, r, r - dp(3f), Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+        val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.WHITE }
+        if (what == "drop") {
+            val p = Path().apply {
+                moveTo(r, r - dp(7f))
+                cubicTo(r + dp(6f), r, r + dp(5f), r + dp(6f), r, r + dp(6f))
+                cubicTo(r - dp(5f), r + dp(6f), r - dp(6f), r, r, r - dp(7f))
+                close()
+            }
+            c.drawPath(p, white)
+        } else {
+            white.textSize = dp(9f); white.isFakeBoldText = true; white.textAlign = Paint.Align.CENTER
+            c.drawText(what, r, r + dp(3.2f), white)
+        }
         return b
     }
 
@@ -210,11 +242,17 @@ class MapController(private val ctx: Context, val view: MapView) {
 
     private fun addOwnLayers(s: Style) {
         val below = GoogleStyle.firstLabelLayerId(s)
-        for (id in listOf("route-alt", "route-main", "route-ends", "transit-lines", "transit-stops", "results", "selected", "me")) s.addSource(GeoJsonSource(id, empty()))
+        for (id in listOf("zones", "route-alt", "route-main", "route-ends", "transit-lines", "transit-stops", "along", "results", "selected", "me")) s.addSource(GeoJsonSource(id, empty()))
 
         fun addUnder(layer: org.maplibre.android.style.layers.Layer) {
             if (below != null) s.addLayerBelow(layer, below) else s.addLayer(layer)
         }
+
+        // Low-emission / congestion zones: faint red area with a dashed red edge
+        addUnder(FillLayer("zones-fill", "zones").withProperties(PropertyFactory.fillColor("#D93025"), PropertyFactory.fillOpacity(0.07f)))
+        addUnder(LineLayer("zones-edge", "zones").withProperties(
+            PropertyFactory.lineColor("#D93025"), PropertyFactory.lineWidth(2f), PropertyFactory.lineOpacity(0.7f),
+            PropertyFactory.lineDasharray(arrayOf(3f, 2f))))
 
         // Alternative routes: grey with darker edge, under the main route
         addUnder(LineLayer("route-alt-casing", "route-alt").withProperties(
@@ -262,6 +300,14 @@ class MapController(private val ctx: Context, val view: MapView) {
             PropertyFactory.iconAllowOverlap(true), PropertyFactory.iconIgnorePlacement(true)
         ).withFilter(Expression.eq(Expression.get("kind"), "end")))
 
+        // Drinking water and toilets along a walk, hike or ride
+        s.addLayer(SymbolLayer("along-water", "along").withProperties(
+            PropertyFactory.iconImage("ic-water"), PropertyFactory.iconAllowOverlap(true), PropertyFactory.iconSize(1f)
+        ).withFilter(Expression.eq(Expression.get("kind"), "water")))
+        s.addLayer(SymbolLayer("along-wc", "along").withProperties(
+            PropertyFactory.iconImage("ic-wc"), PropertyFactory.iconAllowOverlap(true), PropertyFactory.iconSize(1f)
+        ).withFilter(Expression.eq(Expression.get("kind"), "toilets")))
+
         // Category results: small red dots with names (Google's list-result markers)
         s.addLayer(CircleLayer("results-dots", "results").withProperties(
             PropertyFactory.circleRadius(7f), PropertyFactory.circleColor("#EA4335"),
@@ -301,7 +347,7 @@ class MapController(private val ctx: Context, val view: MapView) {
     }
 
     private fun redrawAll() {
-        drawMe(); drawSelected(); drawResults(); drawRoutes(); drawTransit()
+        drawMe(); drawSelected(); drawResults(); drawRoutes(); drawTransit(); drawZones(); drawAlong()
         setTraffic(trafficOn, trafficKey, force = true)
         setHikingTrails(hikingOn, force = true)
     }
@@ -389,6 +435,26 @@ class MapController(private val ctx: Context, val view: MapView) {
         s.getLayer("route-main-casing")?.setProperties(PropertyFactory.visibility(solid))
         s.getLayer("route-main-line")?.setProperties(PropertyFactory.visibility(solid))
         s.getLayer("route-walk-dots")?.setProperties(PropertyFactory.visibility(if (walkingRoute) Property.VISIBLE else Property.NONE))
+    }
+
+    // ---------- zones and amenities ----------
+
+    fun setZones(z: List<Zone>) { zones = z; drawZones() }
+
+    private fun drawZones() {
+        val src = style?.getSourceAs<GeoJsonSource>("zones") ?: return
+        src.setGeoJson(FeatureCollection.fromFeatures(zones.flatMap { z ->
+            z.rings.map { ring -> Feature.fromGeometry(Polygon.fromLngLats(listOf(ring.map { Point.fromLngLat(it.lon, it.lat) }))) }
+        }))
+    }
+
+    fun setAlong(a: List<Amenity>) { along = a; drawAlong() }
+
+    private fun drawAlong() {
+        val src = style?.getSourceAs<GeoJsonSource>("along") ?: return
+        src.setGeoJson(FeatureCollection.fromFeatures(along.map { am ->
+            Feature.fromGeometry(Point.fromLngLat(am.geo.lon, am.geo.lat)).also { it.addStringProperty("kind", am.kind) }
+        }))
     }
 
     // ---------- public transport ----------

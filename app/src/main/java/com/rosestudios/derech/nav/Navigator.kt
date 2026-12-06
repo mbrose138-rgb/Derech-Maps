@@ -24,22 +24,130 @@ data class NavProgress(
     val arrived: Boolean,
 )
 
+/** A voice offered by the phone's speech engines. */
+data class VoiceOption(val name: String, val label: String, val gender: String?, val offline: Boolean, val quality: Int)
+
 /** Follows a route: snaps your position to the line, picks the next turn and speaks it. */
-class Navigator(ctx: Context) {
+class Navigator(private val ctx: Context) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     var voiceOn = true
+
+    /** "female" / "male", a specific voice name (overrides gender), the engine package, and duck vs pause. */
+    var gender = "female"
+    var voiceName = ""
+    var pauseMusic = false
+    var onVoicesReady: () -> Unit = {}
 
     private var route: Route? = null
     private var cumulative = DoubleArray(0)
     private var lastIndex = 0
     private val spoken = HashSet<String>()
 
-    init {
-        tts = TextToSpeech(ctx.applicationContext) { status ->
+    private val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+    private val attrs = android.media.AudioAttributes.Builder()
+        .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    private var focus: android.media.AudioFocusRequest? = null
+
+    init { initEngine("") }
+
+    /** (Re)start the speech engine. Empty = the phone's default engine. */
+    fun initEngine(enginePackage: String) {
+        runCatching { tts?.shutdown() }
+        ttsReady = false
+        val listener = TextToSpeech.OnInitListener { status ->
             ttsReady = status == TextToSpeech.SUCCESS
-            if (ttsReady) runCatching { tts?.setLanguage(Locale.getDefault()) }
+            if (ttsReady) {
+                runCatching { tts?.setLanguage(Locale.getDefault()) }
+                runCatching { tts?.setAudioAttributes(attrs) }
+                tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) { releaseFocus() }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) { releaseFocus() }
+                })
+                applyVoice()
+                onVoicesReady()
+            }
         }
+        tts = if (enginePackage.isBlank()) TextToSpeech(ctx.applicationContext, listener)
+        else TextToSpeech(ctx.applicationContext, listener, enginePackage)
+    }
+
+    /** Speech engines installed on the phone: package to name (e.g. Google, SherpaTTS, RHVoice). */
+    fun engines(): List<Pair<String, String>> = runCatching { tts?.engines?.map { it.name to it.label } }.getOrNull() ?: emptyList()
+
+    /** Voices for the phone's language, best first. */
+    fun voices(): List<VoiceOption> {
+        val lang = Locale.getDefault().language
+        val all = runCatching { tts?.voices?.toList() }.getOrNull() ?: return emptyList()
+        return all.filter { v ->
+            v.locale.language == lang && !v.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+        }.map { v ->
+            VoiceOption(v.name, prettyName(v), guessGender(v.name), !v.isNetworkConnectionRequired, v.quality)
+        }.sortedWith(compareByDescending<VoiceOption> { it.offline }.thenByDescending { it.quality }.thenBy { it.name })
+    }
+
+    /** Pick the chosen voice, or the best voice of the chosen gender. */
+    fun applyVoice() {
+        val t = tts ?: return
+        val all = runCatching { t.voices?.toList() }.getOrNull() ?: return
+        val options = voices()
+        val pick = all.firstOrNull { it.name == voiceName }
+            ?: options.firstOrNull { it.gender == gender && it.offline }?.let { o -> all.firstOrNull { it.name == o.name } }
+            ?: options.firstOrNull { it.gender == gender }?.let { o -> all.firstOrNull { it.name == o.name } }
+        if (pick != null) runCatching { t.setVoice(pick) }
+    }
+
+    private fun prettyName(v: android.speech.tts.Voice): String {
+        val g = guessGender(v.name)?.replaceFirstChar { it.uppercase() } ?: "Voice"
+        val country = v.locale.displayCountry.ifBlank { v.locale.displayLanguage }
+        val net = if (v.isNetworkConnectionRequired) " · online" else ""
+        val q = if (v.quality >= android.speech.tts.Voice.QUALITY_VERY_HIGH) " · natural" else ""
+        return "$g · $country · ${v.name.substringAfterLast('-').take(12)}$q$net"
+    }
+
+    /**
+     * Engines don't say a voice's gender, so it's worked out from the name: words like "male"/"female",
+     * Google's voice codes, and the names of common Piper AI voices (used by SherpaTTS).
+     */
+    private fun guessGender(name: String): String? {
+        val n = name.lowercase()
+        if (n.contains("female") || n.contains("woman")) return "female"
+        if (n.contains("male") || n.contains("man#")) return "male"
+        val google = mapOf(
+            "gba" to "female", "gbb" to "male", "gbc" to "female", "gbd" to "male", "gbg" to "female", "rjs" to "male", "fis" to "female",
+            "iob" to "female", "iog" to "female", "iol" to "male", "iom" to "male", "sfg" to "female", "tpc" to "female", "tpd" to "male", "tpf" to "female",
+            "auc" to "female", "aub" to "male", "aud" to "male", "aua" to "female",
+        )
+        google.entries.firstOrNull { (k, _) -> n.contains("-x-$k") }?.let { return it.value }
+        val piperMale = listOf("alan", "ryan", "joe", "john", "danny", "bryce", "norman", "kusal", "arctic", "aru", "carl", "thorsten", "pavoque", "gilles", "davefx", "riccardo")
+        val piperFemale = listOf("amy", "jenny", "alba", "cori", "kathleen", "kristin", "ljspeech", "lessac", "hfc_fem", "siwis", "eva", "kerstin", "paola", "mls_")
+        if (piperFemale.any { n.contains(it) }) return "female"
+        if (piperMale.any { n.contains(it) }) return "male"
+        return null
+    }
+
+    /** Lower (or pause) other audio such as Shir Player while an instruction is spoken. */
+    private fun takeFocus() {
+        val req = android.media.AudioFocusRequest.Builder(
+            if (pauseMusic) android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT else android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+        ).setAudioAttributes(attrs).build()
+        focus = req
+        runCatching { audio.requestAudioFocus(req) }
+    }
+
+    private fun releaseFocus() {
+        focus?.let { runCatching { audio.abandonAudioFocusRequest(it) } }
+        focus = null
+    }
+
+    /** Say a sample sentence with the current voice (Settings). */
+    fun test(text: String = "In 200 metres, turn left onto High Street") {
+        if (!ttsReady) return
+        takeFocus()
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "test")
     }
 
     fun start(r: Route) {
@@ -49,15 +157,16 @@ class Navigator(ctx: Context) {
         r.maneuvers.firstOrNull()?.let { speak(it.verbalPre, "m0") }
     }
 
-    fun stop() { route = null; tts?.stop() }
+    fun stop() { route = null; tts?.stop(); releaseFocus() }
 
     fun speak(text: String, key: String? = null) {
         if (!voiceOn || !ttsReady || text.isBlank()) return
         if (key != null && !spoken.add(key)) return
+        takeFocus()
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, key ?: text.hashCode().toString())
     }
 
-    fun shutdown() { runCatching { tts?.shutdown() } }
+    fun shutdown() { releaseFocus(); runCatching { tts?.shutdown() } }
 
     /** Called on every location fix. */
     fun update(fix: Fix, miles: Boolean): NavProgress? {

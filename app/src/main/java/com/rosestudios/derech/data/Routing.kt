@@ -9,14 +9,21 @@ object Routing {
 
     data class Avoid(val tolls: Boolean = false, val motorways: Boolean = false, val ferries: Boolean = false)
 
+    /** Van / camper size, so the route avoids low bridges and narrow roads. Null = ordinary car. */
+    data class Vehicle(val heightM: Double, val widthM: Double)
+
     /** Returns the main route first, then up to two alternatives. */
-    suspend fun route(from: Geo, to: Geo, mode: TravelMode, miles: Boolean, avoid: Avoid, alternates: Int = 2): List<Route> {
+    suspend fun route(
+        from: Geo, to: Geo, mode: TravelMode, miles: Boolean, avoid: Avoid, alternates: Int = 2,
+        vehicle: Vehicle? = null, excludePolygons: JSONArray? = null,
+    ): List<Route> {
         val costingOptions = JSONObject()
         when (mode) {
             TravelMode.DRIVE -> costingOptions.put("auto", JSONObject()
                 .put("use_tolls", if (avoid.tolls) 0.0 else 0.5)
                 .put("use_highways", if (avoid.motorways) 0.0 else 1.0)
-                .put("use_ferry", if (avoid.ferries) 0.0 else 0.5))
+                .put("use_ferry", if (avoid.ferries) 0.0 else 0.5)
+                .apply { if (vehicle != null) { put("height", vehicle.heightM); put("width", vehicle.widthM) } })
             TravelMode.WALK -> costingOptions.put("pedestrian", JSONObject().put("use_ferry", if (avoid.ferries) 0.0 else 0.5))
             // Hiking: allow every trail difficulty (SAC scale up to T6), prefer tracks and paths over roads
             TravelMode.HIKE -> costingOptions.put("pedestrian", JSONObject()
@@ -37,6 +44,7 @@ object Routing {
             .put("language", lang)
             .put("directions_options", JSONObject().put("units", if (miles) "miles" else "kilometers").put("language", lang))
         if (mode != TravelMode.DRIVE) req.put("elevation_interval", Route.ELEVATION_STEP)
+        if (excludePolygons != null && excludePolygons.length() > 0) req.put("exclude_polygons", excludePolygons)
         val text = Net.post(VALHALLA, req.toString(), "application/json")
         val root = JSONObject(text)
         val out = ArrayList<Route>()
