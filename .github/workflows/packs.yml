@@ -1,0 +1,153 @@
+name: Build offline packs
+
+# Builds a downloadable offline pack for every region in packs/regions.json:
+#   <id>-map.pmtiles   the map (OpenMapTiles schema, made by Planetiler)
+#   <id>-search.db     offline search (SQLite)
+#   <id>-routing.tar   offline car / walk / bike routes (Valhalla tiles)
+# plus style-pack.zip (map icons and fonts) and manifest.json, all attached to the "packs" release.
+# Runs every Sunday night and whenever started by hand from the Actions tab.
+
+on:
+  schedule:
+    - cron: '17 2 * * 0'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Build only these region ids (comma separated), empty = all'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: m
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          regions = json.load(open("packs/regions.json"))["regions"]
+          only = [x.strip() for x in os.environ.get("ONLY", "").split(",") if x.strip()]
+          if only: regions = [r for r in regions if r["id"] in only]
+          print("matrix=" + json.dumps({"include": regions}))
+          PY
+        env:
+          ONLY: ${{ github.event.inputs.only }}
+      - name: Make sure the packs release exists
+        run: gh release view packs >/dev/null 2>&1 || gh release create packs --title "Offline packs" --notes "Offline map, search and routing packs for Derech. Rebuilt every week." --latest=false
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  style:
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download sprites and fonts
+        run: |
+          cd packs && python3 build_style.py
+          zip -qr ../style-pack.zip style
+      - name: Upload
+        run: gh release upload packs style-pack.zip --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  region:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+
+      - name: Download OpenStreetMap data
+        run: |
+          mkdir -p data out
+          curl -sSfL -o data/region.osm.pbf "https://download.geofabrik.de/${{ matrix.geofabrik }}-latest.osm.pbf"
+          ls -la data
+
+      - name: Map tiles (Planetiler, OpenMapTiles schema)
+        run: |
+          docker run --rm -e JAVA_TOOL_OPTIONS="-Xmx10g" -v "$PWD/data":/data openmaptiles/planetiler-openmaptiles:latest \
+            --osm-path=/data/region.osm.pbf --output=/data/map.pmtiles --download --force
+          sudo mv data/map.pmtiles "out/${{ matrix.id }}-map.pmtiles"
+
+      - name: Search index
+        run: |
+          pip install --quiet osmium
+          python3 packs/build_search.py data/region.osm.pbf "out/${{ matrix.id }}-search.db"
+
+      - name: Routing data (Valhalla)
+        run: |
+          mkdir -p data/valhalla_tiles
+          docker run --rm -v "$PWD/data":/data ghcr.io/valhalla/valhalla:latest bash -c '
+            set -e
+            valhalla_build_config --mjolnir-tile-dir /data/valhalla_tiles --mjolnir-tile-extract /data/routing.tar \
+              --mjolnir-admin /data/valhalla_tiles/admins.sqlite --mjolnir-timezone /data/valhalla_tiles/timezones.sqlite > /data/valhalla.json
+            valhalla_build_timezones > /data/valhalla_tiles/timezones.sqlite || echo "timezones skipped"
+            valhalla_build_admins -c /data/valhalla.json /data/region.osm.pbf || echo "admins skipped"
+            valhalla_build_tiles -c /data/valhalla.json /data/region.osm.pbf
+            valhalla_build_extract -c /data/valhalla.json -v
+          '
+          sudo mv data/routing.tar "out/${{ matrix.id }}-routing.tar"
+
+      - name: Region info
+        run: |
+          python3 - <<'PY'
+          import json, os, osmium
+          box = osmium.io.Reader("data/region.osm.pbf", osmium.osm.osm_entity_bits.NOTHING).header().box()
+          rid = "${{ matrix.id }}"
+          info = {"id": rid, "name": "${{ matrix.name }}",
+                  "bbox": [box.bottom_left.lon, box.bottom_left.lat, box.top_right.lon, box.top_right.lat],
+                  "parts": {}}
+          for part, ext in [("map", "pmtiles"), ("search", "db"), ("routing", "tar")]:
+              f = f"out/{rid}-{part}.{ext}"
+              if os.path.exists(f): info["parts"][part] = {"file": os.path.basename(f), "size": os.path.getsize(f)}
+          json.dump(info, open(f"out/{rid}-info.json", "w"))
+          print(info)
+          PY
+
+      - name: Upload to the packs release
+        run: gh release upload packs out/* --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  manifest:
+    needs: [region, style]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build manifest.json from what's in the release
+        run: |
+          mkdir -p m && cd m
+          gh release download packs --pattern "*-info.json" --clobber || true
+          gh release view packs --json assets > assets.json
+          python3 - <<'PY'
+          import json, glob, datetime
+          assets = {a["name"]: a["size"] for a in json.load(open("assets.json"))["assets"]}
+          regions = []
+          for f in sorted(glob.glob("*-info.json")):
+              info = json.load(open(f))
+              info["parts"] = {k: v for k, v in info["parts"].items() if v["file"] in assets}
+              for v in info["parts"].values(): v["size"] = assets[v["file"]]
+              if info["parts"]: regions.append(info)
+          manifest = {"version": 1, "updated": datetime.datetime.utcnow().strftime("%Y-%m-%d"),
+                      "style": {"file": "style-pack.zip", "size": assets.get("style-pack.zip", 0)}, "regions": regions}
+          json.dump(manifest, open("manifest.json", "w"), indent=1)
+          print(json.dumps(manifest, indent=1))
+          PY
+          gh release upload packs manifest.json --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}

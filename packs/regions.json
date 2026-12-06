@@ -1,0 +1,8 @@
+{
+  "_help": "Regions built every week into downloadable packs. 'geofabrik' is the path on download.geofabrik.de (without -latest.osm.pbf). Add or remove entries, then run the 'Build offline packs' workflow. Keep each region under about 300 MB of OSM data so packs fit on the phone.",
+  "regions": [
+    { "id": "isle-of-wight", "name": "Isle of Wight (test)", "geofabrik": "europe/united-kingdom/england/isle-of-wight" },
+    { "id": "greater-london", "name": "Greater London", "geofabrik": "europe/united-kingdom/england/greater-london" },
+    { "id": "israel-and-palestine", "name": "Israel and Palestine", "geofabrik": "asia/israel-and-palestine" }
+  ]
+}
