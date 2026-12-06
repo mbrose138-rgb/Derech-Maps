@@ -57,7 +57,7 @@ object Search {
         var last: Exception? = null
         for (url in OVERPASS_SERVERS) {
             try {
-                val text = Net.post(url, "data=" + Net.enc(q), "application/x-www-form-urlencoded", timeoutMs = 25000)
+                val text = Net.post(url, "data=" + Net.enc(q), "application/x-www-form-urlencoded", timeoutMs = 12000)
                 if (text.trimStart().startsWith("{")) return text
                 last = java.io.IOException("Busy")
             } catch (e: Exception) { last = e }
@@ -65,17 +65,77 @@ object Search {
         throw last ?: java.io.IOException("No server")
     }
 
-    /** Places of a category around a point, nearest first. Falls back to Photon if every Overpass server fails. */
+    private const val NOMINATIM = "https://nominatim.openstreetmap.org"
+    private var lastNominatim = 0L
+
+    /** Nominatim allows at most one request a second. */
+    private suspend fun nominatimTurn() {
+        val wait = 1100 - (System.currentTimeMillis() - lastNominatim)
+        if (wait > 0) kotlinx.coroutines.delay(wait)
+        lastNominatim = System.currentTimeMillis()
+    }
+
+    /**
+     * Every place of a category around a point, nearest first. Nominatim's exact-category search
+     * ([amenity=fuel] inside a box) is tried first; then Overpass; then Photon.
+     */
     suspend fun nearby(cat: Category, around: Geo, radiusM: Int = 2000, limit: Int = 40): List<Place> {
-        val filters = cat.tags.joinToString("") { (k, v) -> "nwr[\"$k\"=\"$v\"](around:$radiusM,${around.lat},${around.lon});" }
-        val q = "[out:json][timeout:25];($filters);out tags center $limit;"
-        return try {
-            parseOverpass(overpass(q)).sortedBy { it.geo.distanceTo(around) }
-        } catch (e: Exception) {
-            val fallback = runCatching { nearbyPhoton(cat, around, radiusM) }.getOrDefault(emptyList())
-            if (fallback.isEmpty()) throw e
-            fallback
+        var firstError: Exception? = null
+        try {
+            val r = nearbyNominatim(cat, around, radiusM)
+            if (r.isNotEmpty()) return r.sortedBy { it.geo.distanceTo(around) }.take(limit)
+        } catch (e: Exception) { firstError = e }
+        try {
+            val filters = cat.tags.joinToString("") { (k, v) -> "nwr[\"$k\"=\"$v\"](around:$radiusM,${around.lat},${around.lon});" }
+            val q = "[out:json][timeout:15];($filters);out tags center $limit;"
+            val r = parseOverpass(overpass(q))
+            if (r.isNotEmpty()) return r.sortedBy { it.geo.distanceTo(around) }
+        } catch (e: Exception) { if (firstError == null) firstError = e }
+        val fallback = runCatching { nearbyPhoton(cat, around, radiusM) }.getOrDefault(emptyList())
+        if (fallback.isEmpty() && firstError != null) throw firstError
+        return fallback
+    }
+
+    private suspend fun nearbyNominatim(cat: Category, around: Geo, radiusM: Int): List<Place> {
+        val dLat = radiusM / 111000.0
+        val dLon = dLat / kotlin.math.cos(Math.toRadians(around.lat)).coerceAtLeast(0.1)
+        val box = "${around.lon - dLon},${around.lat + dLat},${around.lon + dLon},${around.lat - dLat}"
+        val out = ArrayList<Place>()
+        for ((k, v) in cat.tags) {
+            nominatimTurn()
+            val json = Net.get("$NOMINATIM/search?q=${Net.enc("[$k=$v]")}&format=jsonv2&viewbox=$box&bounded=1&limit=50&extratags=1&addressdetails=1",
+                timeoutMs = 15000)
+            out += parseNominatim(json)
         }
+        return out.filter { it.geo.distanceTo(around) <= radiusM * 1.5 }.distinctBy { "${it.name}${"%.4f".format(it.geo.lat)}" }
+    }
+
+    private fun parseNominatim(json: String): List<Place> {
+        val arr = JSONArray(json)
+        val out = ArrayList<Place>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val extra = o.optJSONObject("extratags") ?: JSONObject()
+            val addr = o.optJSONObject("address") ?: JSONObject()
+            val type = o.optString("type")
+            val street = listOf(addr.optString("house_number"), addr.optString("road")).filter { it.isNotBlank() }.joinToString(" ")
+            val town = addr.optString("city").ifBlank { addr.optString("town").ifBlank { addr.optString("village").ifBlank { addr.optString("suburb") } } }
+            val address = listOf(street, town, addr.optString("postcode")).filter { it.isNotBlank() }.joinToString(", ")
+            // Unnamed ATMs, toilets... get their brand or operator, else the type ("ATM", "Toilets")
+            val name = o.optString("name").ifBlank { extra.optString("brand").ifBlank { extra.optString("operator").ifBlank { Format.tagLabel(type) } } }
+            out += Place(
+                name = if (type == "atm" && name == "Atm") "ATM" else name,
+                geo = Geo(o.optString("lat").toDoubleOrNull() ?: continue, o.optString("lon").toDoubleOrNull() ?: continue),
+                category = Format.tagLabel(type).let { if (it == "Atm") "ATM" else it }, address = address,
+                phone = extra.optString("phone").ifBlank { extra.optString("contact:phone") },
+                website = extra.optString("website").ifBlank { extra.optString("contact:website") },
+                openingHours = extra.optString("opening_hours"),
+                cuisine = extra.optString("cuisine").split(';').filter { it.isNotBlank() }.joinToString(", ") { Format.tagLabel(it.trim()) },
+                wheelchair = extra.optString("wheelchair"),
+                osmKey = o.optString("category"), osmValue = type,
+            )
+        }
+        return out
     }
 
     /** Backup category search: Photon with an OpenStreetMap tag filter, kept to places near you. */
@@ -90,6 +150,14 @@ object Search {
 
     /** Full details (hours, phone, website...) for a place we only know by name and position. */
     suspend fun details(name: String, at: Geo): Place? {
+        // Nominatim: search the name inside a small box around the place
+        runCatching {
+            val d = 0.0012
+            nominatimTurn()
+            val json = Net.get("$NOMINATIM/search?q=${Net.enc(name)}&format=jsonv2&viewbox=${at.lon - d},${at.lat + d},${at.lon + d},${at.lat - d}&bounded=1&limit=3&extratags=1&addressdetails=1",
+                timeoutMs = 12000)
+            parseNominatim(json).minByOrNull { it.geo.distanceTo(at) }
+        }.getOrNull()?.let { return it }
         val safe = name.replace("\\", "").replace("\"", "\\\"")
         val q = "[out:json][timeout:15];nwr(around:60,${at.lat},${at.lon})[\"name\"=\"$safe\"];out tags center 3;"
         return parseOverpass(overpass(q)).minByOrNull { it.geo.distanceTo(at) }

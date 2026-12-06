@@ -377,9 +377,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The category a typed search means ("petrol station", "cash machine", "coffee near me"), if any. */
+    val queryCategory: Category? get() = if (pickingFor == null) com.rosestudios.derech.data.CategoryWords.match(query) else null
+
     fun submitQuery() {
         val q = query.trim(); if (q.isBlank()) return
         recentQueries = (listOf(q) + recentQueries.filter { it != q }).take(15); prefs.storeQueries(recentQueries)
+        queryCategory?.let { pickCategoryFromSearch(it); return }
         suggestions.firstOrNull()?.let { pickResult(it) } ?: run {
             viewModelScope.launch {
                 searching = true

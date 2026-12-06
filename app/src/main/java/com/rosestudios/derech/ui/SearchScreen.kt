@@ -116,6 +116,13 @@ fun SearchScreen(vm: MainViewModel, onVoice: () -> Unit) {
                         items(vm.recents.take(10)) { p -> PlaceResultRow(vm, p, Icons.Filled.Schedule) }
                     }
                 } else {
+                    vm.queryCategory?.let { cat ->
+                        item {
+                            ResultRow(categoryIcon(cat.id), "${cat.label} near you", "Show all of them on the map", iconTint = categoryTint(cat.id)) {
+                                vm.pickCategoryFromSearch(cat)
+                            }
+                        }
+                    }
                     items(vm.suggestions) { p -> PlaceResultRow(vm, p, placeIcon(p)) }
                     if (!vm.searching && vm.suggestions.isEmpty() && vm.query.length > 2) item {
                         Text("No results. Try a different spelling or a nearby town.", style = MaterialTheme.typography.bodyMedium,
