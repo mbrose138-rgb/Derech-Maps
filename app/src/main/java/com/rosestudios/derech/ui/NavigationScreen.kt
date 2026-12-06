@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.rosestudios.derech.data.AppMode
 import com.rosestudios.derech.data.Format
 import com.rosestudios.derech.data.TravelMode
+import com.rosestudios.derech.data.Transit
 import com.rosestudios.derech.ui.theme.GColors
 
 /**
@@ -46,6 +47,7 @@ import com.rosestudios.derech.ui.theme.GColors
  */
 @Composable
 fun BoxScope.NavigationScreen(vm: MainViewModel) {
+    if (vm.travelMode == TravelMode.TRANSIT) { TransitNavigation(vm); return }
     val p = vm.progress
     val driving = vm.travelMode == TravelMode.DRIVE
     val next = p?.next
@@ -108,6 +110,18 @@ fun BoxScope.NavigationScreen(vm: MainViewModel) {
         }
     }
 
+    // ---- current speed (driving) ----
+    val speed = vm.fix?.speedMps ?: 0f
+    if (driving && speed > 1.5f) {
+        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 4.dp,
+            modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 12.dp, bottom = if (vm.following) 104.dp else 156.dp).size(56.dp)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center) {
+                Text("${(speed * if (vm.miles) 2.23694f else 3.6f).toInt()}", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(if (vm.miles) "mph" else "km/h", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+
     // ---- bottom panel: time, distance, arrival, exit ----
     Surface(shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 12.dp,
         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
@@ -125,6 +139,97 @@ fun BoxScope.NavigationScreen(vm: MainViewModel) {
                     if (p == null) "" else "${Format.distance(p.remainingM, vm.miles)} · ${Format.arrival(p.remainingS)}",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            Spacer(Modifier.width(58.dp))
+        }
+    }
+}
+
+
+/** Public transport guidance: which bus or train to take, stops left, and a big "Get off" alert. */
+@Composable
+private fun BoxScope.TransitNavigation(vm: MainViewModel) {
+    val cs = MaterialTheme.colorScheme
+    val tp = vm.transitProgress
+    val it = vm.itineraries.getOrNull(vm.activeItinerary)
+    val leg = tp?.leg ?: it?.legs?.firstOrNull()
+    val alert = tp?.getOffNow == true
+    val lineColor = leg?.color
+    val lineText = leg?.textColor
+    val walking = leg?.isWalk ?: true
+    val bg = when {
+        alert -> GColors.TrafficRed
+        lineColor != null && !walking -> Color(lineColor)
+        else -> GColors.Blue
+    }
+    val fg = if (lineText != null && !alert && !walking) Color(lineText) else Color.White
+
+    Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(8.dp).fillMaxWidth()) {
+        Surface(color = bg, contentColor = fg, shape = RoundedCornerShape(16.dp), shadowElevation = 6.dp, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp)) {
+                if (leg == null) Text("Starting…", fontSize = 20.sp)
+                else if (alert) {
+                    Text("Get off at the next stop", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(leg.to.name, fontSize = 16.sp)
+                } else if (leg.isWalk) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(transitIcon("WALK"), null, modifier = Modifier.size(30.dp)); Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(if (tp != null) Format.distance(tp.toLegEndM, vm.miles) else Format.distance(leg.distanceM, vm.miles), fontSize = 22.sp, fontWeight = FontWeight.Medium)
+                            Text(if (leg.to.name.isNotBlank()) "Walk to ${leg.to.name}" else "Walk to your destination", fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    tp?.next?.takeIf { n -> !n.isWalk }?.let { n ->
+                        Text("Then ${Transit.modeName(n.mode).lowercase()} ${n.line} at ${clock(n.from.timeMs)} ${if (n.realTime && n.delayMin >= 2) "(${n.delayMin} min late)" else ""}",
+                            fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(transitIcon(leg.mode), null, modifier = Modifier.size(30.dp)); Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("${Transit.modeName(leg.mode)} ${leg.line}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                            if (leg.headsign.isNotBlank()) Text("towards ${leg.headsign}", fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    val stops = tp?.stopsLeft ?: (leg.stops.size + 1)
+                    Text("$stops stop${if (stops == 1) "" else "s"} · get off at ${leg.to.name}", fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
+                    if (leg.from.track.isNotBlank()) Text("From platform ${leg.from.track}", fontSize = 14.sp)
+                }
+            }
+        }
+    }
+
+    Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp)) {
+        val voiceOn = vm.voice || vm.walkingVoice
+        MapFab(if (voiceOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff, "Voice", size = 44.dp) {
+            vm.setVoicePref(!voiceOn); vm.setWalkingVoicePref(!voiceOn); vm.applyVoice()
+        }
+        Spacer(Modifier.height(10.dp))
+        MapFab(Icons.AutoMirrored.Filled.List, "Journey", size = 44.dp) { vm.showItinerary = true }
+    }
+
+    if (!vm.following) {
+        Surface(onClick = { vm.recentre() }, shape = RoundedCornerShape(50), color = cs.surface, contentColor = cs.primary,
+            shadowElevation = 4.dp, modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 12.dp, bottom = 104.dp).height(40.dp)) {
+            Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Navigation, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                Text("Re-centre", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+
+    Surface(shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp), color = cs.surface, shadowElevation = 12.dp,
+        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+        Row(Modifier.navigationBarsPadding().padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Surface(onClick = { vm.stopNavigation() }, shape = CircleShape, color = cs.surfaceVariant, modifier = Modifier.size(44.dp)) {
+                Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.Close, "Exit", tint = cs.onSurface) }
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                val end = it?.endMs ?: 0L
+                Text(if (end > 0) "Arrive ${clock(end)}" else "–", fontSize = 20.sp, fontWeight = FontWeight.Medium, color = GColors.Green)
+                if (end > 0) Text("${Format.duration(((end - System.currentTimeMillis()) / 1000).coerceAtLeast(60).toDouble())} left",
+                    style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
             }
             Spacer(Modifier.width(58.dp))
         }

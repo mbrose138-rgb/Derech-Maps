@@ -105,6 +105,7 @@ fun PlaceSheet(vm: MainViewModel, p: Place) {
                 if (p.website.isNotBlank()) item { ActionPill("Website", Icons.Filled.Language, filled = false) { open(ctx, fixUrl(p.website)) } }
             }
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (vm.isTransitStop(p)) { ThinDivider(); DeparturesBoard(vm) }
                 ThinDivider()
                 if (p.address.isNotBlank()) DetailRow(Icons.Filled.Place, p.address)
                 if (p.openingHours.isNotBlank()) DetailRow(Icons.Filled.Schedule, prettyHours(p.openingHours))
@@ -180,3 +181,56 @@ private fun prettyHours(raw: String): String {
     return s.replace("-", "–").replace(";", " ·").replace("24/7", "Open 24 hours")
 }
 
+
+
+/** Live departure board for a bus stop or station (Transitous, refreshed every 30 s). */
+@Composable
+private fun DeparturesBoard(vm: MainViewModel) {
+    val cs = MaterialTheme.colorScheme
+    val b = vm.departures
+    Column(Modifier.padding(bottom = 6.dp)) {
+        Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Departures", style = MaterialTheme.typography.titleMedium)
+                if (b != null && b.stopName.isNotBlank()) Text(b.stopName, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1)
+            }
+            if (vm.departuresLoading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            else if (b != null && b.departures.any { it.realTime }) Row(verticalAlignment = Alignment.CenterVertically) {
+                Dot(com.rosestudios.derech.ui.theme.GColors.Green, 8.dp); Spacer(Modifier.width(4.dp))
+                Text("Live", style = MaterialTheme.typography.labelMedium, color = com.rosestudios.derech.ui.theme.GColors.Green)
+            }
+        }
+        when {
+            b == null && !vm.departuresLoading -> Text("No departure times found for this stop", style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            b != null && b.departures.isEmpty() -> Text("No departures soon", style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            b != null -> b.departures.take(10).forEach { d ->
+                val late = ((d.timeMs - d.scheduledMs) / 60000L).toInt()
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LineChip(d.mode, d.line, d.color, d.textColor)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(d.headsign.ifBlank { d.line }, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (d.track.isNotBlank()) Text("Platform ${d.track}", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            if (d.cancelled) "Cancelled" else minutesUntil(d.timeMs), style = MaterialTheme.typography.titleSmall,
+                            color = when {
+                                d.cancelled -> com.rosestudios.derech.ui.theme.GColors.TrafficRed
+                                d.realTime && late >= 2 -> com.rosestudios.derech.ui.theme.GColors.TrafficRed
+                                d.realTime -> com.rosestudios.derech.ui.theme.GColors.Green
+                                else -> cs.onSurface
+                            },
+                        )
+                        Text(
+                            when { d.cancelled -> clock(d.scheduledMs); d.realTime && late >= 2 -> "$late min late"; d.realTime -> "On time"; else -> "Scheduled" },
+                            style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

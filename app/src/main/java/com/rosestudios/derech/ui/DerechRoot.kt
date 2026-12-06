@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -59,7 +60,7 @@ fun DerechRoot(vm: MainViewModel) {
         view.keepScreenOn = vm.screen == Screen.NAVIGATING && vm.keepScreenOn
     }
 
-    BackHandler(enabled = vm.screen != Screen.MAP || vm.selected != null || vm.category != null || vm.showLayers || vm.showSteps || vm.sheetExpanded) {
+    BackHandler(enabled = vm.screen != Screen.MAP || vm.selected != null || vm.category != null || vm.showLayers || vm.showSteps || vm.showItinerary || vm.sheetExpanded) {
         vm.back()
     }
 
@@ -97,6 +98,13 @@ fun DerechRoot(vm: MainViewModel) {
                 NavigationScreen(vm)
                 if (vm.showSteps) vm.routes.firstOrNull()?.let { r ->
                     Box(Modifier.align(Alignment.BottomCenter)) { StepsSheet(vm, r) }
+                }
+                if (vm.showItinerary) vm.itineraries.getOrNull(vm.activeItinerary)?.let { itn ->
+                    androidx.compose.material3.Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.surface, shadowElevation = 16.dp,
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                        Column(Modifier.navigationBarsPadding()) { SheetHandle(); ItineraryDetail(vm, itn) }
+                    }
                 }
             }
             Screen.SAVED, Screen.SETTINGS -> {

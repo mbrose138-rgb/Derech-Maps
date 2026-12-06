@@ -18,7 +18,12 @@ object Routing {
                 .put("use_highways", if (avoid.motorways) 0.0 else 1.0)
                 .put("use_ferry", if (avoid.ferries) 0.0 else 0.5))
             TravelMode.WALK -> costingOptions.put("pedestrian", JSONObject().put("use_ferry", if (avoid.ferries) 0.0 else 0.5))
-            TravelMode.CYCLE -> costingOptions.put("bicycle", JSONObject().put("bicycle_type", "Hybrid"))
+            // Hiking: allow every trail difficulty (SAC scale up to T6), prefer tracks and paths over roads
+            TravelMode.HIKE -> costingOptions.put("pedestrian", JSONObject()
+                .put("max_hiking_difficulty", 6).put("use_tracks", 1.0).put("walkway_factor", 0.8)
+                .put("sidewalk_factor", 1.2).put("use_living_streets", 0.3).put("use_ferry", 0.0))
+            TravelMode.CYCLE -> costingOptions.put("bicycle", JSONObject().put("bicycle_type", "Hybrid").put("use_hills", 0.3))
+            TravelMode.TRANSIT -> {}
         }
         val lang = java.util.Locale.getDefault().let { if (it.language == "en") "en-GB" else it.toLanguageTag() }
         val req = JSONObject()
@@ -31,6 +36,7 @@ object Routing {
             .put("units", if (miles) "miles" else "kilometers")
             .put("language", lang)
             .put("directions_options", JSONObject().put("units", if (miles) "miles" else "kilometers").put("language", lang))
+        if (mode != TravelMode.DRIVE) req.put("elevation_interval", Route.ELEVATION_STEP)
         val text = Net.post(VALHALLA, req.toString(), "application/json")
         val root = JSONObject(text)
         val out = ArrayList<Route>()
@@ -46,8 +52,10 @@ object Routing {
         val legs = trip.getJSONArray("legs")
         val shape = ArrayList<Geo>()
         val maneuvers = ArrayList<Maneuver>()
+        val elevation = ArrayList<Double>()
         for (l in 0 until legs.length()) {
             val leg = legs.getJSONObject(l)
+            leg.optJSONArray("elevation")?.let { e -> for (i in 0 until e.length()) e.optDouble(i).takeIf { !it.isNaN() }?.let { elevation += it } }
             val offset = shape.size
             shape += decodePolyline6(leg.getString("shape"))
             val ms = leg.optJSONArray("maneuvers") ?: JSONArray()
@@ -74,6 +82,7 @@ object Routing {
             hasTolls = summary.optBoolean("has_toll"),
             hasHighways = summary.optBoolean("has_highway"),
             hasFerry = summary.optBoolean("has_ferry"),
+            elevation = elevation,
         )
     }
 

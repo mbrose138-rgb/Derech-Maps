@@ -52,6 +52,13 @@ import androidx.compose.material.icons.filled.TurnSlightRight
 import androidx.compose.material.icons.filled.UTurnLeft
 import androidx.compose.material.icons.filled.UTurnRight
 import androidx.compose.material.icons.filled.Wc
+import androidx.compose.material.icons.filled.DirectionsTransit
+import androidx.compose.material.icons.filled.Hiking
+import androidx.compose.material.icons.filled.Tram
+import androidx.compose.material.icons.filled.Subway
+import androidx.compose.material.icons.filled.Train
+import androidx.compose.material.icons.filled.Flight
+import androidx.compose.material.icons.filled.Landscape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -268,8 +275,90 @@ fun maneuverIcon(type: Int): ImageVector = when (type) {
 @Composable
 fun travelIcon(m: com.rosestudios.derech.data.TravelMode): ImageVector = when (m) {
     com.rosestudios.derech.data.TravelMode.DRIVE -> Icons.Filled.DirectionsCar
+    com.rosestudios.derech.data.TravelMode.TRANSIT -> Icons.Filled.DirectionsTransit
     com.rosestudios.derech.data.TravelMode.WALK -> Icons.AutoMirrored.Filled.DirectionsWalk
+    com.rosestudios.derech.data.TravelMode.HIKE -> Icons.Filled.Hiking
     com.rosestudios.derech.data.TravelMode.CYCLE -> Icons.AutoMirrored.Filled.DirectionsBike
+}
+
+/** Icon for a public transport mode from Transitous (BUS, TRAM, SUBWAY, RAIL...). */
+fun transitIcon(mode: String): ImageVector = when (mode) {
+    "WALK" -> Icons.AutoMirrored.Filled.DirectionsWalk
+    "BIKE" -> Icons.AutoMirrored.Filled.DirectionsBike
+    "BUS", "COACH" -> Icons.Filled.DirectionsBus
+    "TRAM" -> Icons.Filled.Tram
+    "SUBWAY", "METRO" -> Icons.Filled.Subway
+    "FERRY" -> Icons.Filled.DirectionsBoat
+    "AIRPLANE" -> Icons.Filled.Flight
+    else -> Icons.Filled.Train
+}
+
+/** Google-style line badge: the line's own colour with its number, e.g. a red "73" bus chip. */
+@Composable
+fun LineChip(mode: String, line: String, color: Int?, textColor: Int?, compact: Boolean = false) {
+    val bg = color?.let { Color(it) } ?: MaterialTheme.colorScheme.secondaryContainer
+    val fg = textColor?.let { Color(it) } ?: if (color != null) readableOn(Color(color)) else MaterialTheme.colorScheme.onSecondaryContainer
+    Surface(shape = RoundedCornerShape(6.dp), color = bg, contentColor = fg) {
+        Row(Modifier.padding(horizontal = if (compact) 5.dp else 7.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(transitIcon(mode), null, modifier = Modifier.size(if (compact) 13.dp else 15.dp))
+            if (line.isNotBlank()) {
+                Spacer(Modifier.width(3.dp))
+                Text(line, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+        }
+    }
+}
+
+private fun readableOn(c: Color): Color = if ((0.299 * c.red + 0.587 * c.green + 0.114 * c.blue) > 0.6) Color.Black else Color.White
+
+/** Height profile of a route with total climb and descent, for walks, hikes and bike rides. */
+@Composable
+fun ElevationChart(heights: List<Double>, stepM: Double, miles: Boolean, modifier: Modifier = Modifier) {
+    if (heights.size < 3) return
+    val cs = MaterialTheme.colorScheme
+    val min = heights.min(); val max = heights.max()
+    val climb = heights.zipWithNext().sumOf { (a, b) -> (b - a).coerceAtLeast(0.0) }
+    val descent = heights.zipWithNext().sumOf { (a, b) -> (a - b).coerceAtLeast(0.0) }
+    fun h(m: Double) = if (miles) "${(m * 3.28084).toInt()} ft" else "${m.toInt()} m"
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Landscape, null, tint = GColors.Green, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("↑ ${h(climb)}   ↓ ${h(descent)}", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.weight(1f))
+            Text("${h(min)}–${h(max)}", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+        }
+        val line = cs.primary; val fill = cs.primary.copy(alpha = 0.18f)
+        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(56.dp).padding(top = 6.dp)) {
+            val range = (max - min).coerceAtLeast(10.0)
+            val pts = heights.mapIndexed { i, v ->
+                androidx.compose.ui.geometry.Offset(size.width * i / (heights.size - 1), (size.height - (v - min) / range * size.height).toFloat())
+            }
+            val area = androidx.compose.ui.graphics.Path().apply {
+                moveTo(0f, size.height); pts.forEach { lineTo(it.x, it.y) }; lineTo(size.width, size.height); close()
+            }
+            drawPath(area, fill)
+            val stroke = androidx.compose.ui.graphics.Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) } }
+            drawPath(stroke, line, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+        }
+        Text(com.rosestudios.derech.data.Format.distance(stepM * (heights.size - 1), miles), style = MaterialTheme.typography.labelSmall,
+            color = cs.onSurfaceVariant, modifier = Modifier.align(Alignment.End))
+    }
+}
+
+/** "3 min" / "14:05" for a departure time; "Now" when it's leaving. */
+fun minutesUntil(ms: Long): String {
+    val m = ((ms - System.currentTimeMillis()) / 60000.0).let { kotlin.math.floor(it).toLong() }
+    return when {
+        m <= 0 -> "Now"
+        m < 60 -> "$m min"
+        else -> clock(ms)
+    }
+}
+
+fun clock(ms: Long): String {
+    val t = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalTime()
+    return "%02d:%02d".format(t.hour, t.minute)
 }
 
 @Composable

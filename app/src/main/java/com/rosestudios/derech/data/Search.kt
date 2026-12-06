@@ -46,20 +46,53 @@ object Search {
         return out
     }
 
-    /** Places of a category around a point, nearest first. */
+    /** Public Overpass servers, tried in order (the main one is often busy). */
+    private val OVERPASS_SERVERS = listOf(
+        OVERPASS,
+        "https://overpass.private.coffee/api/interpreter",
+        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    )
+
+    private suspend fun overpass(q: String): String {
+        var last: Exception? = null
+        for (url in OVERPASS_SERVERS) {
+            try {
+                val text = Net.post(url, "data=" + Net.enc(q), "application/x-www-form-urlencoded", timeoutMs = 25000)
+                if (text.trimStart().startsWith("{")) return text
+                last = java.io.IOException("Busy")
+            } catch (e: Exception) { last = e }
+        }
+        throw last ?: java.io.IOException("No server")
+    }
+
+    /** Places of a category around a point, nearest first. Falls back to Photon if every Overpass server fails. */
     suspend fun nearby(cat: Category, around: Geo, radiusM: Int = 2000, limit: Int = 40): List<Place> {
         val filters = cat.tags.joinToString("") { (k, v) -> "nwr[\"$k\"=\"$v\"](around:$radiusM,${around.lat},${around.lon});" }
-        val q = "[out:json][timeout:20];($filters);out center tags $limit;"
-        val json = Net.post(OVERPASS, "data=" + Net.enc(q), "application/x-www-form-urlencoded")
-        return parseOverpass(json).sortedBy { it.geo.distanceTo(around) }
+        val q = "[out:json][timeout:25];($filters);out tags center $limit;"
+        return try {
+            parseOverpass(overpass(q)).sortedBy { it.geo.distanceTo(around) }
+        } catch (e: Exception) {
+            val fallback = runCatching { nearbyPhoton(cat, around, radiusM) }.getOrDefault(emptyList())
+            if (fallback.isEmpty()) throw e
+            fallback
+        }
+    }
+
+    /** Backup category search: Photon with an OpenStreetMap tag filter, kept to places near you. */
+    private suspend fun nearbyPhoton(cat: Category, around: Geo, radiusM: Int): List<Place> {
+        val out = ArrayList<Place>()
+        for ((k, v) in cat.tags) {
+            val json = Net.get("$PHOTON/api/?q=${Net.enc(v.replace('_', ' '))}&osm_tag=${Net.enc("$k:$v")}&lat=${around.lat}&lon=${around.lon}&limit=30&location_bias_scale=0.1&zoom=16")
+            out += parsePhoton(json).filter { it.geo.distanceTo(around) < radiusM * 2.5 }
+        }
+        return out.distinctBy { "${it.name}${it.geo.lat}" }.sortedBy { it.geo.distanceTo(around) }
     }
 
     /** Full details (hours, phone, website...) for a place we only know by name and position. */
     suspend fun details(name: String, at: Geo): Place? {
         val safe = name.replace("\\", "").replace("\"", "\\\"")
-        val q = "[out:json][timeout:15];nwr(around:60,${at.lat},${at.lon})[\"name\"=\"$safe\"];out center tags 3;"
-        val json = Net.post(OVERPASS, "data=" + Net.enc(q), "application/x-www-form-urlencoded")
-        return parseOverpass(json).minByOrNull { it.geo.distanceTo(at) }
+        val q = "[out:json][timeout:15];nwr(around:60,${at.lat},${at.lon})[\"name\"=\"$safe\"];out tags center 3;"
+        return parseOverpass(overpass(q)).minByOrNull { it.geo.distanceTo(at) }
     }
 
     private fun parseOverpass(json: String): List<Place> {

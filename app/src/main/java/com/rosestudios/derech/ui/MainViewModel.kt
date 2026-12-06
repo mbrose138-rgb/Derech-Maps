@@ -22,7 +22,12 @@ import com.rosestudios.derech.data.Routing
 import com.rosestudios.derech.data.SavedPlace
 import com.rosestudios.derech.data.Search
 import com.rosestudios.derech.data.ThemeMode
+import com.rosestudios.derech.data.Transit
+import com.rosestudios.derech.data.TransitItinerary
+import com.rosestudios.derech.data.DepartureBoard
 import com.rosestudios.derech.data.TravelMode
+import com.rosestudios.derech.nav.TransitGuide
+import com.rosestudios.derech.nav.TransitProgress
 import com.rosestudios.derech.map.MapController
 import com.rosestudios.derech.nav.NavProgress
 import com.rosestudios.derech.nav.Navigator
@@ -32,6 +37,8 @@ import kotlinx.coroutines.launch
 
 enum class Screen { MAP, SEARCH, DIRECTIONS, NAVIGATING, SAVED, SETTINGS }
 enum class Tab { EXPLORE, SAVED, SETTINGS }
+/** Location button: free map -> follow you -> compass (map turns with the phone). */
+enum class LocMode { FREE, CENTERED, COMPASS }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     val prefs = Prefs(app)
@@ -54,6 +61,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var buildings3d by mutableStateOf(prefs.buildings3d); private set
     var userTomtomKey by mutableStateOf(prefs.tomtomKey); private set
     var keepScreenOn by mutableStateOf(prefs.keepScreenOn); private set
+    var hikingTrails by mutableStateOf(prefs.hikingTrails); private set
 
     // ----- app state -----
     var mode by mutableStateOf(prefs.appMode); private set
@@ -66,6 +74,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var hasLocationPermission by mutableStateOf(false)
     var showLayers by mutableStateOf(false)
     var message by mutableStateOf<String?>(null)
+    var locMode by mutableStateOf(LocMode.FREE); private set
+    private var lastCentre: Geo? = null
 
     // search
     var query by mutableStateOf(""); private set
@@ -104,17 +114,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var progress by mutableStateOf<NavProgress?>(null); private set
     var following by mutableStateOf(true); private set
     private var lastReroute = 0L
+
+    // public transport
+    var itineraries by mutableStateOf<List<TransitItinerary>>(emptyList()); private set
+    var activeItinerary by mutableIntStateOf(0); private set
+    var showItinerary by mutableStateOf(false)
+    var transitProgress by mutableStateOf<TransitProgress?>(null); private set
+    var departures by mutableStateOf<DepartureBoard?>(null); private set
+    var departuresLoading by mutableStateOf(false); private set
+    private var departuresJob: Job? = null
+    private val transitGuide = TransitGuide(say = { navigator.speak(it) }, buzz = { vibrate() })
     private var centredOnce = false
 
     val tomtomKey: String get() = userTomtomKey.ifBlank { BuildConfig.TOMTOM_API_KEY }
     val trafficOn: Boolean get() = if (mode == AppMode.DRIVING) trafficDriving else trafficWalking
     val categories: List<Category> get() = if (mode == AppMode.DRIVING) Categories.driving else Categories.walking
+    val travelModes: List<TravelMode> get() = TravelMode.forAppMode(mode)
     val home: SavedPlace? get() = saved.firstOrNull { it.label == "Home" }
     val work: SavedPlace? get() = saved.firstOrNull { it.label == "Work" }
 
     init {
         viewModelScope.launch { tracker.fix.collect { f -> fix = f; onFix(f) } }
-        viewModelScope.launch { tracker.heading.collect { h -> heading = h; pushLocation() } }
+        viewModelScope.launch {
+            tracker.heading.collect { h ->
+                heading = h; pushLocation()
+                val f = fix
+                if (locMode == LocMode.COMPASS && f != null && h != null && screen == Screen.MAP) map?.rotateWith(f.geo, h)
+            }
+        }
     }
 
     // ---------- map ----------
@@ -125,6 +152,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             mapReady = true
             c.setTraffic(trafficOn, tomtomKey, force = true)
             c.set3dBuildings(buildings3d)
+            c.setHikingTrails(hikingTrails)
             c.setSelected(selected); c.setResults(categoryResults)
             pushRoutes(); pushLocation()
             selected?.let { c.moveTo(it.geo, 16.0, animate = false) }
@@ -135,7 +163,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         c.onPoiClick = { name, cls, g -> openPoi(name, cls, g) }
         c.onResultClick = { i -> categoryResults.getOrNull(i)?.let { select(it, fromList = true) } }
         c.onRouteClick = { i -> chooseRoute(i) }
-        c.onUserGesture = { if (screen == Screen.NAVIGATING) following = false }
+        c.onUserGesture = {
+            if (screen == Screen.NAVIGATING) following = false
+            if (locMode != LocMode.FREE) { if (locMode == LocMode.COMPASS) map?.resetNorth(); locMode = LocMode.FREE }
+        }
         updateMapDark(systemDark)
     }
 
@@ -189,6 +220,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pushLocation()
         if (f == null) return
         if (!centredOnce && screen == Screen.MAP && selected == null) { centredOnce = true; map?.moveTo(f.geo, 15.5) }
+        // Follow mode: keep the blue dot in the middle as you move
+        if (locMode == LocMode.CENTERED && screen == Screen.MAP && (lastCentre?.distanceTo(f.geo) ?: 99.0) > 8) { lastCentre = f.geo; map?.moveTo(f.geo) }
         if (screen == Screen.NAVIGATING) navStep(f)
     }
 
@@ -203,7 +236,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val f = fix
         if (f == null) { message = if (tracker.gpsEnabled()) "Finding your location…" else "Turn on location in your phone's settings"; return }
         if (screen == Screen.NAVIGATING) { following = true; return }
-        map?.moveTo(f.geo, maxOf(map?.zoom() ?: 15.0, 15.5))
+        when (locMode) {
+            LocMode.FREE -> { map?.moveTo(f.geo, maxOf(map?.zoom() ?: 15.0, 15.5)); lastCentre = f.geo; locMode = LocMode.CENTERED }
+            LocMode.CENTERED -> {
+                val h = heading
+                if (h == null) { message = "This phone has no compass sensor"; return }
+                locMode = LocMode.COMPASS; map?.rotateWith(f.geo, h)
+                message = "Compass mode: the map turns with you"
+            }
+            LocMode.COMPASS -> { locMode = LocMode.CENTERED; map?.resetNorth() }
+        }
     }
 
     // ---------- mode ----------
@@ -212,6 +254,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (m == mode) return
         mode = m; prefs.appMode = m
         travelMode = if (m == AppMode.DRIVING) TravelMode.DRIVE else TravelMode.WALK
+        if (m == AppMode.DRIVING && locMode == LocMode.COMPASS) { locMode = LocMode.CENTERED; map?.resetNorth() }
         map?.setDriving(m == AppMode.DRIVING)
         map?.setTraffic(trafficOn, tomtomKey)
         if (category != null) clearCategory()
@@ -229,6 +272,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         when {
             showLayers -> showLayers = false
             showSteps -> showSteps = false
+            showItinerary -> showItinerary = false
             screen == Screen.NAVIGATING -> stopNavigation()
             screen == Screen.SEARCH -> {
                 screen = when (pickingFor) { "origin", "destination" -> Screen.DIRECTIONS; "Home", "Work" -> Screen.SAVED; else -> Screen.MAP }
@@ -301,6 +345,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun select(p: Place, fromList: Boolean = false) {
         selected = p; sheetExpanded = false
+        if (isTransitStop(p)) loadDepartures(p) else { departuresJob?.cancel(); departures = null }
         map?.setSelected(p)
         map?.moveTo(p.geo, if (fromList) null else maxOf(map?.zoom() ?: 15.0, 15.5))
         if (!fromList) clearCategoryResultsOnly()
@@ -319,7 +364,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun openPoi(name: String, cls: String, g: Geo) {
-        val base = Place(name = name, geo = g, category = com.rosestudios.derech.data.Format.tagLabel(cls))
+        val base = Place(name = name, geo = g, category = com.rosestudios.derech.data.Format.tagLabel(cls), osmValue = cls)
         select(base, fromList = true)
         viewModelScope.launch {
             val addr = runCatching { Search.reverse(g) }.getOrNull()
@@ -337,7 +382,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun clearSelection() { selected = null; sheetExpanded = false; map?.setSelected(null) }
+    fun clearSelection() { selected = null; sheetExpanded = false; map?.setSelected(null); departuresJob?.cancel(); departures = null }
+
+    private val stopTags = setOf("bus_stop", "station", "tram_stop", "halt", "platform", "stop_position", "subway_entrance",
+        "stop_area", "ferry_terminal", "bus_station", "bus", "railway", "tram", "subway", "rail", "light_rail")
+
+    fun isTransitStop(p: Place) = !p.isPin && (p.osmValue in stopTags || p.osmKey == "railway" || p.osmKey == "public_transport")
+
+    /** Live departures for a stop, refreshed every 30 seconds while its card is open. */
+    private fun loadDepartures(p: Place) {
+        departuresJob?.cancel(); departures = null
+        departuresJob = viewModelScope.launch {
+            var first = true
+            while (selected?.geo == p.geo) {
+                if (first) departuresLoading = true
+                val b = runCatching { Transit.departures(p.geo) }.getOrNull()
+                departuresLoading = false; first = false
+                if (selected?.geo != p.geo) break
+                if (b != null || departures == null) departures = b
+                delay(30_000)
+            }
+        }
+    }
 
     fun isSaved(p: Place) = saved.any { it.place.name == p.name && it.place.geo.distanceTo(p.geo) < 30 }
 
@@ -365,7 +431,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             categoryLoading = true; categoryResults = emptyList(); map?.setResults(emptyList())
             val r = runCatching { Search.nearby(c, around, radiusM = if (mode == AppMode.DRIVING) 5000 else 1500) }
-                .getOrElse { message = "Couldn't load places. Check your connection"; emptyList() }
+                .getOrElse { e -> message = "Couldn't load places (${shortError(e)})"; emptyList() }
             categoryLoading = false
             if (category?.id != c.id) return@launch
             categoryResults = r
@@ -383,6 +449,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun directionsTo(p: Place) {
         destination = p; origin = null
         routes = emptyList(); activeRoute = 0; routeError = null; showSteps = false
+        itineraries = emptyList(); activeItinerary = 0; showItinerary = false
         screen = Screen.DIRECTIONS
         loadRoutes()
     }
@@ -402,11 +469,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val from = originGeo(); val to = destination?.geo
         if (to == null) return
         if (from == null) { routeError = "Waiting for your location. Or choose a starting point"; return }
+        if (travelMode == TravelMode.TRANSIT) { loadTransit(from, to); return }
+        itineraries = emptyList()
         viewModelScope.launch {
             routeLoading = true; routeError = null
             val r = runCatching {
                 Routing.route(from, to, travelMode, miles, Routing.Avoid(avoidTolls, avoidMotorways, avoidFerries))
-            }.getOrElse { routeError = "Couldn't find a route. Check your connection"; emptyList() }
+            }.getOrElse { e -> routeError = "Couldn't find a route (${shortError(e)})"; emptyList() }
             routeLoading = false
             if (r.isEmpty() && routeError == null) routeError = "No route found"
             routes = r; activeRoute = 0
@@ -416,21 +485,54 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun loadTransit(from: Geo, to: Geo) {
+        viewModelScope.launch {
+            routeLoading = true; routeError = null; routes = emptyList()
+            val r = runCatching { Transit.plan(from, to) }
+                .getOrElse { e -> routeError = "Couldn't load public transport (${shortError(e)})"; emptyList() }
+            routeLoading = false
+            if (r.isEmpty() && routeError == null) routeError = "No public transport found for this trip right now"
+            itineraries = r; activeItinerary = 0; showItinerary = false
+            pushRoutes()
+            r.firstOrNull()?.let { map?.fit(it.legs.flatMap { l -> l.shape }, top = 520, bottom = 900) }
+            if (pendingStart) { pendingStart = false; if (r.isNotEmpty()) startNavigation() }
+        }
+    }
+
+    fun chooseItinerary(i: Int) {
+        if (i !in itineraries.indices) return
+        activeItinerary = i; showItinerary = true; pushRoutes()
+        map?.fit(itineraries[i].legs.flatMap { it.shape }, top = 300, bottom = 900)
+    }
+
+    private fun shortError(e: Throwable): String = when (e) {
+        is java.net.UnknownHostException -> "no internet"
+        is java.net.SocketTimeoutException -> "server too slow"
+        else -> e.message?.substringBefore(':')?.take(40) ?: "error"
+    }
+
     fun chooseRoute(i: Int) { if (i in routes.indices) { activeRoute = i; pushRoutes() } }
 
     private fun pushRoutes() {
         val show = screen == Screen.DIRECTIONS || screen == Screen.NAVIGATING
         val from = originGeo(); val to = destination?.geo
+        if (travelMode == TravelMode.TRANSIT && show) {
+            map?.setRoutes(emptyList(), 0, false, null)
+            map?.setTransit(itineraries.getOrNull(activeItinerary), if (from != null && to != null) from to to else null)
+            return
+        }
+        map?.setTransit(null, null)
         map?.setRoutes(
             if (show) (if (screen == Screen.NAVIGATING) listOfNotNull(routes.getOrNull(activeRoute)) else routes) else emptyList(),
             if (screen == Screen.NAVIGATING) 0 else activeRoute,
-            walking = travelMode == TravelMode.WALK,
+            walking = travelMode == TravelMode.WALK || travelMode == TravelMode.HIKE,
             ends = if (show && from != null && to != null) from to to else null,
         )
     }
 
     fun closeDirections() {
         screen = Screen.MAP; routes = emptyList(); showSteps = false
+        itineraries = emptyList(); showItinerary = false
         pushRoutes()
         selected?.let { map?.moveTo(it.geo) }
     }
@@ -438,6 +540,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- turn-by-turn ----------
 
     fun startNavigation() {
+        if (travelMode == TravelMode.TRANSIT) { startTransit(); return }
         val r = routes.getOrNull(activeRoute) ?: return
         if (origin != null) { message = "Navigation starts from your location"; origin = null; loadRoutes(); return }
         if (fix == null) { message = "Waiting for your location"; return }
@@ -451,7 +554,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         fix?.let { navStep(it) }
     }
 
+    private fun startTransit() {
+        val it = itineraries.getOrNull(activeItinerary) ?: return
+        if (origin != null) { message = "Live guidance starts from your location"; origin = null; loadRoutes(); return }
+        if (fix == null) { message = "Waiting for your location"; return }
+        screen = Screen.NAVIGATING; following = true; showSteps = false; showItinerary = false
+        navigator.voiceOn = voice || walkingVoice
+        transitGuide.start(it)
+        tracker.start(fast = true)
+        pushRoutes()
+        fix?.let { f -> navStep(f) }
+    }
+
     fun stopNavigation() {
+        transitGuide.stop(); transitProgress = null
         navigator.stop(); progress = null
         map?.setNavArrow(false)
         screen = Screen.DIRECTIONS
@@ -460,11 +576,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         routes.firstOrNull()?.let { map?.fit(it.shape, top = 520, bottom = 700) }
     }
 
-    fun applyVoice() { navigator.voiceOn = if (travelMode == TravelMode.DRIVE) voice else walkingVoice }
+    fun applyVoice() {
+        navigator.voiceOn = when (travelMode) { TravelMode.DRIVE -> voice; TravelMode.TRANSIT -> voice || walkingVoice; else -> walkingVoice }
+    }
 
     fun recentre() { following = true; fix?.let { navStep(it) } }
 
     private fun navStep(f: Fix) {
+        if (travelMode == TravelMode.TRANSIT) {
+            val tp = transitGuide.update(f, miles) ?: return
+            transitProgress = tp
+            if (following) map?.follow(f.geo, null, driving = false, speedMps = f.speedMps)
+            if (tp.arrived) viewModelScope.launch { delay(4000); if (screen == Screen.NAVIGATING) stopNavigation() }
+            return
+        }
         val p = navigator.update(f, miles) ?: return
         progress = p
         pushLocation()
@@ -506,6 +631,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         map?.setTraffic(trafficOn, tomtomKey)
     }
 
+    fun setHiking(on: Boolean) { hikingTrails = on; prefs.hikingTrails = on; map?.setHikingTrails(on) }
+
+    @Suppress("DEPRECATION")
+    private fun vibrate() {
+        runCatching {
+            val v = getApplication<Application>().getSystemService(android.os.Vibrator::class.java)
+            v?.vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0, 350, 150, 350), -1))
+        }
+    }
+
     fun set3d(on: Boolean) { buildings3d = on; prefs.buildings3d = on; map?.set3dBuildings(on) }
 
     fun setTomtomKey(k: String) {
@@ -514,7 +649,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
-        navigator.shutdown(); tracker.stop()
+        departuresJob?.cancel(); navigator.shutdown(); tracker.stop()
         super.onCleared()
     }
 }

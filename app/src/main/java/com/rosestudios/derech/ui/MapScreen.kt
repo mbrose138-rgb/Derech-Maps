@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LocationSearching
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Navigation
@@ -106,7 +107,12 @@ fun BoxScope.MapButtons(vm: MainViewModel, bottomPadding: androidx.compose.ui.un
         Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = bottomPadding + 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.End,
     ) {
-        MapFab(Icons.Filled.MyLocation, "Your location", size = 48.dp, tint = MaterialTheme.colorScheme.primary) { vm.myLocation() }
+        val (locIcon, locTint, locDesc) = when (vm.locMode) {
+            LocMode.FREE -> Triple(Icons.Filled.LocationSearching, MaterialTheme.colorScheme.onSurfaceVariant, "Show your location")
+            LocMode.CENTERED -> Triple(Icons.Filled.MyLocation, MaterialTheme.colorScheme.primary, "Compass mode")
+            LocMode.COMPASS -> Triple(Icons.Filled.Explore, MaterialTheme.colorScheme.primary, "Leave compass mode")
+        }
+        MapFab(locIcon, locDesc, size = 48.dp, tint = locTint) { vm.myLocation() }
         if (vm.selected == null && vm.category == null) {
             Surface(
                 onClick = { vm.openSearch() }, shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primary,

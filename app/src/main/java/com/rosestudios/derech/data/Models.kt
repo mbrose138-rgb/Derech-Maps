@@ -32,8 +32,15 @@ enum class AppMode { WALKING, DRIVING }
 
 enum class TravelMode(val costing: String, val label: String) {
     DRIVE("auto", "Drive"),
+    TRANSIT("transit", "Transit"),
     WALK("pedestrian", "Walk"),
-    CYCLE("bicycle", "Cycle"),
+    HIKE("pedestrian", "Hike"),
+    CYCLE("bicycle", "Cycle");
+
+    /** Modes shown as tabs in each app mode (walking first or driving first). */
+    companion object {
+        fun forAppMode(m: AppMode) = if (m == AppMode.DRIVING) listOf(DRIVE, TRANSIT, WALK, CYCLE) else listOf(WALK, TRANSIT, HIKE, CYCLE, DRIVE)
+    }
 }
 
 /** A place shown in the place sheet: from search, a tapped map label, a dropped pin or a saved place. */
@@ -94,7 +101,13 @@ data class Route(
     val hasTolls: Boolean,
     val hasHighways: Boolean,
     val hasFerry: Boolean,
-)
+    /** Height in metres every [ELEVATION_STEP] metres along the route (empty if unknown). */
+    val elevation: List<Double> = emptyList(),
+) {
+    val climbM: Double get() = elevation.zipWithNext().sumOf { (a, b) -> (b - a).coerceAtLeast(0.0) }
+    val descentM: Double get() = elevation.zipWithNext().sumOf { (a, b) -> (a - b).coerceAtLeast(0.0) }
+    companion object { const val ELEVATION_STEP = 30.0 }
+}
 
 /** Category chips shown under the search bar. Each maps to OpenStreetMap tags. */
 data class Category(val id: String, val label: String, val tags: List<Pair<String, String>>)

@@ -49,6 +49,9 @@ class Prefs(ctx: Context) {
     var buildings3d: Boolean
         get() = sp.getBoolean("buildings3d", true)
         set(v) = sp.edit().putBoolean("buildings3d", v).apply()
+    var hikingTrails: Boolean
+        get() = sp.getBoolean("hikingTrails", false)
+        set(v) = sp.edit().putBoolean("hikingTrails", v).apply()
     var tomtomKey: String
         get() = sp.getString("tomtomKey", "") ?: ""
         set(v) = sp.edit().putString("tomtomKey", v.trim()).apply()

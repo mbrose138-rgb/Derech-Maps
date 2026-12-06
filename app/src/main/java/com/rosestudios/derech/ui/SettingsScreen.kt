@@ -109,9 +109,12 @@ fun SettingsScreen(vm: MainViewModel, systemDark: Boolean, bottomPad: androidx.c
                         Spacer(Modifier.width(4.dp))
                         Text(
                             "Map data © OpenStreetMap contributors. Map tiles: OpenFreeMap. Search: Photon by Komoot. " +
-                                "Places: Overpass API. Routes: Valhalla (FOSSGIS). Live traffic: TomTom. Map engine: MapLibre.",
+                                "Places: Overpass API. Routes: Valhalla (FOSSGIS). Live traffic: TomTom. Hiking trails: Waymarked Trails. " +
+                                "Public transport: Transitous (transitous.org/sources). Map engine: MapLibre.",
                             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp),
                         )
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        TextButton(onClick = { open(ctx, "https://transitous.org/sources/") }) { Text("Public transport data sources") }
                     }
                 }
             }

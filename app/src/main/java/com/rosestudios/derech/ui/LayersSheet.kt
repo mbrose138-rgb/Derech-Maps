@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Traffic
 import androidx.compose.material.icons.filled.ViewInAr
+import androidx.compose.material.icons.filled.Hiking
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -47,6 +48,7 @@ fun LayersSheet(vm: MainViewModel, systemDark: Boolean) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 LayerTile(Icons.Filled.Traffic, "Traffic", vm.trafficOn, Modifier.weight(1f)) { vm.setTraffic(!vm.trafficOn) }
                 LayerTile(Icons.Filled.ViewInAr, "3D buildings", vm.buildings3d, Modifier.weight(1f)) { vm.set3d(!vm.buildings3d) }
+                LayerTile(Icons.Filled.Hiking, "Hiking trails", vm.hikingTrails, Modifier.weight(1f)) { vm.setHiking(!vm.hikingTrails) }
             }
             if (vm.tomtomKey.isBlank()) Text("Live traffic needs a free TomTom key. Add it in Settings.", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))

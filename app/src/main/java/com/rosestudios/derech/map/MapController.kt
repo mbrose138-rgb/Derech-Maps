@@ -13,6 +13,7 @@ import android.view.Gravity
 import com.rosestudios.derech.data.Geo
 import com.rosestudios.derech.data.Place
 import com.rosestudios.derech.data.Route
+import com.rosestudios.derech.data.TransitItinerary
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -63,6 +64,9 @@ class MapController(private val ctx: Context, val view: MapView) {
     private var activeRoute = 0
     private var walkingRoute = false
     private var routeEnds: Pair<Geo, Geo>? = null
+    private var transit: TransitItinerary? = null
+    private var hikingOn = false
+    private var lastRotate = 0L
 
     var onMapClick: (Geo) -> Unit = {}
     var onMapLongClick: (Geo) -> Unit = {}
@@ -206,7 +210,7 @@ class MapController(private val ctx: Context, val view: MapView) {
 
     private fun addOwnLayers(s: Style) {
         val below = GoogleStyle.firstLabelLayerId(s)
-        for (id in listOf("route-alt", "route-main", "route-ends", "results", "selected", "me")) s.addSource(GeoJsonSource(id, empty()))
+        for (id in listOf("route-alt", "route-main", "route-ends", "transit-lines", "transit-stops", "results", "selected", "me")) s.addSource(GeoJsonSource(id, empty()))
 
         fun addUnder(layer: org.maplibre.android.style.layers.Layer) {
             if (below != null) s.addLayerBelow(layer, below) else s.addLayer(layer)
@@ -230,6 +234,23 @@ class MapController(private val ctx: Context, val view: MapView) {
             PropertyFactory.lineColor("#1A73E8"), PropertyFactory.lineWidth(6f),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineDasharray(arrayOf(0f, 1.8f)),
             PropertyFactory.visibility(Property.NONE)))
+
+        // Public transport: walking parts as grey dots, each ride in its line colour with a white edge
+        addUnder(LineLayer("transit-walk", "transit-lines").withProperties(
+            PropertyFactory.lineColor("#5F6368"), PropertyFactory.lineWidth(5f),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineDasharray(arrayOf(0f, 1.8f))
+        ).withFilter(Expression.eq(Expression.get("kind"), "walk")))
+        addUnder(LineLayer("transit-ride-casing", "transit-lines").withProperties(
+            PropertyFactory.lineColor("#FFFFFF"), PropertyFactory.lineWidth(10f),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+        ).withFilter(Expression.eq(Expression.get("kind"), "ride")))
+        addUnder(LineLayer("transit-ride", "transit-lines").withProperties(
+            PropertyFactory.lineColor(Expression.toColor(Expression.get("color"))), PropertyFactory.lineWidth(7f),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+        ).withFilter(Expression.eq(Expression.get("kind"), "ride")))
+        s.addLayer(CircleLayer("transit-stop-dots", "transit-stops").withProperties(
+            PropertyFactory.circleRadius(5f), PropertyFactory.circleColor("#FFFFFF"),
+            PropertyFactory.circleStrokeColor(Expression.toColor(Expression.get("color"))), PropertyFactory.circleStrokeWidth(3f)))
 
         // Start (white dot, dark ring) and destination (red pin)
         s.addLayer(CircleLayer("route-start", "route-ends").withProperties(
@@ -280,8 +301,9 @@ class MapController(private val ctx: Context, val view: MapView) {
     }
 
     private fun redrawAll() {
-        drawMe(); drawSelected(); drawResults(); drawRoutes()
+        drawMe(); drawSelected(); drawResults(); drawRoutes(); drawTransit()
         setTraffic(trafficOn, trafficKey, force = true)
+        setHikingTrails(hikingOn, force = true)
     }
 
     // ---------- location ----------
@@ -367,6 +389,68 @@ class MapController(private val ctx: Context, val view: MapView) {
         s.getLayer("route-main-casing")?.setProperties(PropertyFactory.visibility(solid))
         s.getLayer("route-main-line")?.setProperties(PropertyFactory.visibility(solid))
         s.getLayer("route-walk-dots")?.setProperties(PropertyFactory.visibility(if (walkingRoute) Property.VISIBLE else Property.NONE))
+    }
+
+    // ---------- public transport ----------
+
+    fun setTransit(it: TransitItinerary?, ends: Pair<Geo, Geo>?) {
+        transit = it
+        if (it != null) { routes = emptyList(); routeEnds = ends; drawRoutes() }
+        drawTransit()
+    }
+
+    private fun hex(c: Int?): String = String.format("#%06X", 0xFFFFFF and (c ?: Color.parseColor("#1A73E8")))
+
+    private fun drawTransit() {
+        val s = style ?: return
+        val it = transit
+        val lines = ArrayList<Feature>(); val stops = ArrayList<Feature>()
+        it?.legs?.forEach { leg ->
+            if (leg.shape.size >= 2) lines += Feature.fromGeometry(LineString.fromLngLats(leg.shape.map { p -> Point.fromLngLat(p.lon, p.lat) })).also { f ->
+                f.addStringProperty("kind", if (leg.isWalk) "walk" else "ride")
+                f.addStringProperty("color", hex(leg.color))
+            }
+            if (!leg.isWalk) for (st in listOf(leg.from, leg.to)) stops += Feature.fromGeometry(Point.fromLngLat(st.geo.lon, st.geo.lat)).also { f ->
+                f.addStringProperty("color", hex(leg.color))
+            }
+        }
+        s.getSourceAs<GeoJsonSource>("transit-lines")?.setGeoJson(FeatureCollection.fromFeatures(lines))
+        s.getSourceAs<GeoJsonSource>("transit-stops")?.setGeoJson(FeatureCollection.fromFeatures(stops))
+        if (it != null) {
+            val ends = routeEnds
+            s.getSourceAs<GeoJsonSource>("route-ends")?.setGeoJson(if (ends == null) empty() else FeatureCollection.fromFeatures(listOf(
+                Feature.fromGeometry(Point.fromLngLat(ends.first.lon, ends.first.lat)).also { f -> f.addStringProperty("kind", "start") },
+                Feature.fromGeometry(Point.fromLngLat(ends.second.lon, ends.second.lat)).also { f -> f.addStringProperty("kind", "end") },
+            )))
+        }
+    }
+
+    // ---------- hiking trails (Waymarked Trails) ----------
+
+    /** Marked hiking routes from waymarkedtrails.org drawn over the map (OpenStreetMap data, CC BY-SA). */
+    fun setHikingTrails(on: Boolean, force: Boolean = false) {
+        val s = style ?: run { hikingOn = on; return }
+        if (!force && on == hikingOn && (s.getLayer("hiking") != null) == on) return
+        hikingOn = on
+        s.getLayer("hiking")?.let { s.removeLayer(it) }
+        s.getSource("hiking")?.let { s.removeSource(it) }
+        if (!on) return
+        s.addSource(RasterSource("hiking", TileSet("2.1.0", "https://tile.waymarkedtrails.org/hiking/{z}/{x}/{y}.png"), 256))
+        val layer = RasterLayer("hiking", "hiking").withProperties(PropertyFactory.rasterOpacity(0.85f))
+        if (s.getLayer("route-alt-casing") != null) s.addLayerBelow(layer, "route-alt-casing")
+        else GoogleStyle.firstLabelLayerId(s)?.let { s.addLayerBelow(layer, it) } ?: s.addLayer(layer)
+    }
+
+    // ---------- compass mode ----------
+
+    /** Keep you in the middle and turn the map with the phone, like Google's compass mode. */
+    fun rotateWith(g: Geo, heading: Float) {
+        val m = map ?: return
+        val now = System.currentTimeMillis()
+        if (now - lastRotate < 90) return
+        lastRotate = now
+        m.moveCamera(CameraUpdateFactory.newCameraPosition(
+            CameraPosition.Builder(m.cameraPosition).target(LatLng(g.lat, g.lon)).bearing(heading.toDouble()).tilt(0.0).build()))
     }
 
     // ---------- live traffic (TomTom) ----------

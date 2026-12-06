@@ -52,6 +52,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rosestudios.derech.data.Format
 import com.rosestudios.derech.data.Route
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.draw.clip
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import com.rosestudios.derech.data.TravelMode
 import com.rosestudios.derech.ui.theme.GColors
 
@@ -76,8 +81,8 @@ fun BoxScope.DirectionsScreen(vm: MainViewModel) {
             }
             // mode tabs with the time for the active one
             LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
-                items(TravelMode.entries.size) { i ->
-                    val m = TravelMode.entries[i]
+                items(vm.travelModes.size) { i ->
+                    val m = vm.travelModes[i]
                     val sel = vm.travelMode == m
                     Surface(
                         onClick = { vm.setTravel(m) }, shape = PillShape,
@@ -87,9 +92,14 @@ fun BoxScope.DirectionsScreen(vm: MainViewModel) {
                     ) {
                         Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(travelIcon(m), m.label, modifier = Modifier.size(18.dp), tint = if (sel) cs.onSecondaryContainer else cs.onSurfaceVariant)
-                            if (sel && vm.routes.isNotEmpty()) {
+                            val secs = when {
+                                !sel -> null
+                                m == TravelMode.TRANSIT -> vm.itineraries.getOrNull(vm.activeItinerary)?.durationS?.toDouble()
+                                else -> vm.routes.getOrNull(vm.activeRoute)?.timeS
+                            }
+                            if (secs != null) {
                                 Spacer(Modifier.width(6.dp))
-                                Text(Format.duration(vm.routes[vm.activeRoute.coerceIn(vm.routes.indices)].timeS), style = MaterialTheme.typography.labelLarge, color = cs.onSecondaryContainer)
+                                Text(Format.duration(secs), style = MaterialTheme.typography.labelLarge, color = cs.onSecondaryContainer)
                             } else if (sel) {
                                 Spacer(Modifier.width(6.dp))
                                 Text(m.label, style = MaterialTheme.typography.labelLarge, color = cs.onSecondaryContainer)
@@ -111,6 +121,9 @@ fun BoxScope.DirectionsScreen(vm: MainViewModel) {
             val r = vm.routes.getOrNull(vm.activeRoute)
             when {
                 err != null -> Text(err, style = MaterialTheme.typography.bodyLarge, color = cs.onSurfaceVariant, modifier = Modifier.padding(20.dp))
+                vm.travelMode == TravelMode.TRANSIT && vm.itineraries.isNotEmpty() ->
+                    if (vm.showItinerary) ItineraryDetail(vm, vm.itineraries[vm.activeItinerary.coerceIn(vm.itineraries.indices)]) else TransitList(vm)
+                vm.travelMode == TravelMode.TRANSIT -> {}
                 r != null -> RouteSummary(vm, r)
                 !vm.routeLoading -> Text("Choose a destination", style = MaterialTheme.typography.bodyLarge, color = cs.onSurfaceVariant, modifier = Modifier.padding(20.dp))
             }
@@ -174,6 +187,10 @@ private fun RouteSummary(vm: MainViewModel, r: Route) {
         Text(notes.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
         val via = r.maneuvers.filter { it.street.isNotBlank() }.maxByOrNull { it.lengthM }?.street
         if (via != null) Text("via $via", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (vm.travelMode != TravelMode.DRIVE && r.elevation.size > 2)
+            ElevationChart(r.elevation, Route.ELEVATION_STEP, vm.miles, Modifier.padding(top = 10.dp))
+        if (vm.travelMode == TravelMode.HIKE) Text("Hiking route: uses trails and paths of every difficulty. Check the weather and trail conditions before you go.",
+            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
 
         if (vm.routes.size > 1) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 10.dp)) {
@@ -243,5 +260,149 @@ fun StepsSheet(vm: MainViewModel, r: Route) {
     }
 }
 
-@Suppress("unused")
-private val keepFill = Modifier.fillMaxSize()
+/** Google-style list of public transport journeys. */
+@Composable
+private fun TransitList(vm: MainViewModel) {
+    val cs = MaterialTheme.colorScheme
+    val h = LocalConfiguration.current.screenHeightDp
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = (h * 0.5f).dp), contentPadding = PaddingValues(bottom = 12.dp)) {
+        itemsIndexed(vm.itineraries) { i, it ->
+            Column(Modifier.fillMaxWidth().clickable { vm.chooseItinerary(i) }
+                .background(if (i == vm.activeItinerary) cs.primaryContainer.copy(alpha = 0.35f) else androidx.compose.ui.graphics.Color.Transparent)
+                .padding(horizontal = 20.dp, vertical = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LegChips(it, Modifier.weight(1f))
+                    Text(Format.duration(it.durationS.toDouble()), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("${clock(it.startMs)} – ${clock(it.endMs)}", style = MaterialTheme.typography.bodyMedium)
+                val first = it.rides.firstOrNull()
+                if (first != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${clock(first.from.timeMs)} from ${first.from.name}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Spacer(Modifier.width(6.dp))
+                    DelayText(first.realTime, first.delayMin, first.cancelled)
+                }
+                if (it.rides.any { r -> r.alerts.isNotEmpty() }) Text("⚠ Service alert", style = MaterialTheme.typography.labelMedium, color = GColors.Amber)
+            }
+            if (i < vm.itineraries.lastIndex) ThinDivider(20.dp)
+        }
+    }
+}
+
+/** Walk icon > bus 73 > train S1 ... */
+@Composable
+private fun LegChips(it: com.rosestudios.derech.data.TransitItinerary, modifier: Modifier = Modifier) {
+    val cs = MaterialTheme.colorScheme
+    LazyRow(modifier, horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+        itemsIndexed(it.legs.filter { l -> !l.isWalk || l.distanceM > 80 }) { i, l ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (i > 0) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                if (l.isWalk) Icon(transitIcon(l.mode), "Walk", tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                else LineChip(l.mode, l.line, l.color, l.textColor, compact = true)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DelayText(realTime: Boolean, delayMin: Int, cancelled: Boolean) {
+    when {
+        cancelled -> Text("Cancelled", style = MaterialTheme.typography.labelMedium, color = GColors.TrafficRed)
+        !realTime -> {}
+        delayMin >= 2 -> Text("$delayMin min late", style = MaterialTheme.typography.labelMedium, color = GColors.TrafficRed)
+        delayMin <= -2 -> Text("${-delayMin} min early", style = MaterialTheme.typography.labelMedium, color = GColors.Amber)
+        else -> Text("On time", style = MaterialTheme.typography.labelMedium, color = GColors.Green)
+    }
+}
+
+/** Timeline of one journey: walk to the stop, ride (with stops), change, arrive. */
+@Composable
+fun ItineraryDetail(vm: MainViewModel, it: com.rosestudios.derech.data.TransitItinerary) {
+    val cs = MaterialTheme.colorScheme
+    val h = LocalConfiguration.current.screenHeightDp
+    Column(Modifier.heightIn(max = (h * 0.62f).dp)) {
+        Row(Modifier.padding(start = 4.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { vm.showItinerary = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "All journeys") }
+            Column(Modifier.weight(1f)) {
+                Text(Format.duration(it.durationS.toDouble()), style = MaterialTheme.typography.titleLarge)
+                Text("${clock(it.startMs)} – ${clock(it.endMs)} · ${if (it.transfers == 0) "Direct" else "${it.transfers} change${if (it.transfers > 1) "s" else ""}"}",
+                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+            Surface(onClick = { vm.startNavigation() }, shape = PillShape, color = cs.primary, contentColor = cs.onPrimary, modifier = Modifier.height(40.dp)) {
+                Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Navigation, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                    Text("Go", style = MaterialTheme.typography.titleSmall)
+                }
+            }
+        }
+        LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+            itemsIndexed(it.legs) { _, l ->
+                if (l.isWalk) {
+                    if (l.distanceM < 20) return@itemsIndexed
+                    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.width(36.dp), contentAlignment = Alignment.Center) { Icon(transitIcon(l.mode), null, tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp)) }
+                        Text("Walk ${Format.distance(l.distanceM, vm.miles)} (${Format.duration(((l.to.timeMs - l.from.timeMs) / 1000).toDouble())})" +
+                            (if (l.to.name.isNotBlank()) " to ${l.to.name}" else ""), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                    }
+                } else RideBlock(vm, l)
+            }
+            item {
+                Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.width(36.dp), contentAlignment = Alignment.Center) { Dot(GColors.Red, 12.dp) }
+                    Text(vm.destination?.name ?: "Destination", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    Text(clock(it.endMs), style = MaterialTheme.typography.titleSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RideBlock(vm: MainViewModel, l: com.rosestudios.derech.data.TransitLeg) {
+    val cs = MaterialTheme.colorScheme
+    val lineColor = l.color?.let { androidx.compose.ui.graphics.Color(it) } ?: cs.primary
+    var open by remember { mutableStateOf(false) }
+    Column(Modifier.padding(vertical = 6.dp)) {
+        StopRow(l.from.name, l.from.timeMs, l.from.track, lineColor, bold = true)
+        Row(Modifier.height(IntrinsicSize.Min)) {
+            Box(Modifier.width(36.dp).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
+                Box(Modifier.width(5.dp).fillMaxHeight().background(lineColor))
+            }
+            Column(Modifier.padding(vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LineChip(l.mode, l.line, l.color, l.textColor)
+                    Spacer(Modifier.width(6.dp))
+                    Text(l.headsign, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    DelayText(l.realTime, l.delayMin, l.cancelled)
+                    if (l.realTime) Spacer(Modifier.width(6.dp))
+                    Text("${l.agency}".trim(), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1)
+                }
+                Text("Ride ${l.stops.size + 1} stop${if (l.stops.isEmpty()) "" else "s"} (${Format.duration(((l.to.timeMs - l.from.timeMs) / 1000).toDouble())})  ${if (open) "▲" else "▼"}",
+                    style = MaterialTheme.typography.bodySmall, color = cs.primary, modifier = Modifier.clickable { open = !open }.padding(vertical = 4.dp))
+                if (open) l.stops.forEach { st ->
+                    Text("${clock(st.timeMs)}  ${st.name}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.height(26.dp))
+                }
+                l.alerts.take(2).forEach { a -> Text("⚠ $a", style = MaterialTheme.typography.bodySmall, color = GColors.Amber) }
+            }
+        }
+        StopRow(l.to.name, l.to.timeMs, l.to.track, lineColor, bold = false)
+    }
+}
+
+@Composable
+private fun StopRow(name: String, time: Long, track: String, color: androidx.compose.ui.graphics.Color, bold: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(36.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(14.dp).clip(androidx.compose.foundation.shape.CircleShape).background(color).padding(3.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape).background(MaterialTheme.colorScheme.surface))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(name, style = if (bold) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (track.isNotBlank()) Text("Platform $track", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(clock(time), style = MaterialTheme.typography.titleSmall)
+    }
+}
