@@ -22,7 +22,9 @@ object OfflineRouter {
     private var engine: Valhalla? = null
     private var enginePath: String? = null
 
-    fun init(ctx: Context) { app = ctx.applicationContext }
+    private lateinit var engineFiles: RoutingEngine
+
+    fun init(ctx: Context) { app = ctx.applicationContext; engineFiles = RoutingEngine(app) }
 
     suspend fun route(tar: File, requestJson: String): String = withContext(Dispatchers.IO) {
         lock.withLock {
@@ -36,6 +38,8 @@ object OfflineRouter {
         engine?.let { if (enginePath == path) return it }
         runCatching { engine?.close() }
         engine = null; enginePath = null
+        // The engine is downloaded separately (it isn't in the app): load it first
+        engineFiles.ensureLoaded()
         val config = ValhallaConfigFactory.usingTileExtract(path)
         // Own config file, so it never clashes with anything else using the library
         val manager = ValhallaConfigManager(app, ValhallaFile(app, "valhalla-derech.json"))

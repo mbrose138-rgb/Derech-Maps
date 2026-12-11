@@ -54,7 +54,12 @@ android {
 
     packaging {
         // Compress the native libraries inside the APK: a much smaller download for updates
-        jniLibs { useLegacyPackaging = true }
+        jniLibs {
+            useLegacyPackaging = true
+            // The 130 MB offline-routing engine is NOT in the APK: a tiny placeholder of the same name
+            // is (app/src/main/jniLibs), and the real engine is downloaded when you turn on offline directions.
+            pickFirsts += "**/libvalhalla-wrapper.so"
+        }
         resources { excludes += setOf("META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/*.kotlin_module") }
     }
 

@@ -109,6 +109,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var allowMobileData by mutableStateOf(offline.allowMobileData()); private set
     var offlineUsedBytes by mutableStateOf(0L); private set
 
+    // Offline directions engine (downloaded on demand, not part of the app)
+    val engine = com.rosestudios.derech.data.RoutingEngine(app)
+    var engineInstalled by mutableStateOf(engine.installed); private set
+    /** Download progress 0..1 while the engine downloads, else null. */
+    var engineProgress by mutableStateOf<Float?>(null); private set
+
     // "Download any area"
     data class AreaJob(val id: String, val name: String, val done: Int, val total: Int, val bytes: Long, val error: String? = null)
     var customAreas by mutableStateOf(offline.customAreas()); private set
@@ -227,7 +233,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         Net.offline = prefs.fullyOffline
         com.rosestudios.derech.data.OfflineRouter.init(app)
-        Routing.localTar = { a, b -> offline.routingTarFor(a, b) }
+        // Offline routes need both a downloaded routing pack and the offline directions engine
+        Routing.localTar = { a, b -> if (engine.installed) offline.routingTarFor(a, b) else null }
         Routing.preferOffline = { fullyOffline || useDownloaded || !offline.online() }
         navigator.gender = prefs.voiceGender; navigator.voiceName = prefs.voiceName; navigator.pauseMusic = prefs.pauseMusic
         navigator.onVoicesReady = { voiceOptions = navigator.voices(); engineOptions = navigator.engines() }
@@ -721,7 +728,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Routing.route(from, to, travelMode, miles, Routing.Avoid(avoidTolls, avoidMotorways, avoidFerries),
                     vehicle = vehicle(), excludePolygons = exclude)
             }.getOrElse { e ->
-                val noPack = offline.routingTarFor(from, to) == null
+                val noPack = !engine.installed || offline.routingTarFor(from, to) == null
                 routeError = if (noPack && (fullyOffline || !offline.online()))
                     "You're offline. Download routes for this area in Offline areas to plan trips without signal"
                 else "Couldn't find a route (${shortError(e)})"
@@ -865,7 +872,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 joining -= p.file
             }
         }
-        offlineUsedBytes = offline.usedBytes()
+        offlineUsedBytes = offline.usedBytes() + engine.sizeBytes
+        refreshEngine()
         // A map just finished: switch the map to it if we're inside that area
         val finished = packStates.any { (f, st) -> st.installed && before[f]?.installed == false }
         if (finished) { styleJsonCache.clear(); map?.refreshStyle() }
@@ -882,6 +890,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         chosen.forEach { p -> if (packStates[p.file]?.downloading != true) offline.download(p, "${r.name} ${p.part}") }
+        // Routes without signal also need the directions engine
+        if (chosen.any { it.part == "routing" } && !engine.installed) downloadEngine()
         message = "Downloading ${r.name}" + if (!allowMobileData) " (waits for Wi-Fi)" else ""
         refreshPackStates()
     }
@@ -962,6 +972,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         r.parts.forEach { offline.delete(it) }
         styleJsonCache.clear(); refreshPackStates(); map?.refreshStyle()
         message = "${r.name} deleted"
+    }
+
+    fun downloadEngine() {
+        if (fullyOffline) { message = "Turn off Fully offline to download"; return }
+        runCatching { engine.startDownload() }.onFailure { message = "Couldn't start the download" }
+        refreshEngine()
+    }
+
+    fun removeEngine() {
+        engine.remove(); refreshEngine()
+        message = "Offline directions removed"
+    }
+
+    private var unpacking = false
+    private fun refreshEngine() {
+        val st = engine.state()
+        engineInstalled = engine.installed
+        engineProgress = st?.takeIf { it in 0f..0.999f }
+        if (st == -1f) message = "Offline directions download failed. Try again"
+        if (st == 0.999f && !unpacking) {
+            unpacking = true
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val ok = engine.finishIfDownloaded()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    unpacking = false; engineInstalled = engine.installed; engineProgress = null
+                    if (ok) message = "Offline directions are ready"
+                }
+            }
+        }
     }
 
     fun cancelPart(p: com.rosestudios.derech.data.PackPart) { offline.cancel(p); refreshPackStates() }

@@ -97,6 +97,8 @@ fun OfflineScreen(vm: MainViewModel) {
                     Text("Using ${mb(vm.offlineUsedBytes)} on this phone", style = MaterialTheme.typography.bodyLarge)
                 }
             }
+            item { SectionTitle("Offline directions") }
+            item { EngineCard(vm) }
             item { SectionTitle("Download any area") }
             item { AnyAreaCard(vm) }
             items(vm.customAreas, key = { it.id }) { r -> CustomAreaRow(vm, r) }
@@ -164,6 +166,39 @@ private fun RegionCard(vm: MainViewModel, r: PackRegion) {
                 if (installed.isNotEmpty() || downloading.isNotEmpty()) Surface(onClick = { vm.deleteRegion(r) }, shape = PillShape, color = cs.surface,
                     contentColor = cs.error, border = BorderStroke(1.dp, cs.outlineVariant), modifier = Modifier.height(36.dp)) {
                     Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) { Text("Delete", style = MaterialTheme.typography.labelLarge) }
+                }
+            }
+        }
+    }
+}
+
+/** The directions engine: a separate download so the app itself stays small. */
+@Composable
+private fun EngineCard(vm: MainViewModel) {
+    val cs = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(16.dp), color = cs.surfaceContainerHigh, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp).fillMaxWidth()) {
+        Column(Modifier.padding(14.dp)) {
+            val p = vm.engineProgress
+            when {
+                vm.engineInstalled -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.CheckCircle, null, tint = GColors.Green, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Offline directions are on", style = MaterialTheme.typography.titleSmall)
+                        Text("Routes are planned on the phone in areas with a routes pack · ${mb(vm.engine.sizeBytes)}",
+                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                    TextButton(onClick = { vm.removeEngine() }) { Text("Remove", color = cs.error) }
+                }
+                p != null -> {
+                    Text("Downloading offline directions…", style = MaterialTheme.typography.titleSmall)
+                    LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                }
+                else -> {
+                    Text("Plan driving, walking and cycling routes with no signal. Needs a one-off ${vm.engine.downloadMb} MB download, plus a routes pack for your area below.",
+                        style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    ActionPill("Turn on offline directions", Icons.Filled.Download, filled = true) { vm.downloadEngine() }
                 }
             }
         }

@@ -170,6 +170,7 @@ val whatsNew = listOf(
     Change(Icons.Filled.GpsFixed, "Google-style routes", "Thicker blue route lines with a dark edge, time bubbles on each route, and the line behind you disappears as you go."),
     Change(Icons.Filled.Speed, "Smooth navigation", "The arrow glides along the road between GPS updates."),
     Change(Icons.Filled.Search, "Search fixed", "If one search server is down, another is used. Real errors are shown instead of nothing."),
+    Change(Icons.Filled.Download, "Much smaller app", "Derech is now about 11 MB. Offline directions are a separate download: turn them on in Offline areas when you want them."),
     Change(Icons.Filled.Download, "Download any area, your way", "Search for a town, then drag the corners of the box to choose exactly what to save, and name it."),
     Change(Icons.Filled.RecordVoiceOver, "Tidier voice list", "Repeated voices are merged and grouped by accent, with a play button to hear each one."),
 )

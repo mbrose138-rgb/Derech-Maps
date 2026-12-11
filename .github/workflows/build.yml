@@ -86,3 +86,20 @@ jobs:
           gh release view app >/dev/null 2>&1 || gh release create app --title "Derech app (latest build)" --notes "Latest Derech APK. The app checks here for updates." --prerelease
           gh release upload app derech.apk version.json --clobber
           gh release edit app --title "Derech $NAME (build $CODE)" --notes-file version.json --prerelease
+
+      # Offline directions engine: not in the APK (too big). The app downloads it from the
+      # "engine" release when you turn on offline directions. Uploaded once per engine version.
+      - name: Publish offline directions engine
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(grep -oP '^valhallaMobile\s*=\s*"\K[0-9.]+' gradle/libs.versions.toml)
+          echo "Engine version $VER"
+          gh release view engine >/dev/null 2>&1 || gh release create engine --title "Derech offline directions engine" --notes "Downloaded by the app when you turn on offline directions." --prerelease
+          HAVE=$(gh release view engine --json assets --jq '.assets[].name')
+          if echo "$HAVE" | grep -q "valhalla-$VER-arm64-v8a.so.gz"; then echo "Already published"; exit 0; fi
+          AAR=$(find ~/.gradle/caches -name "valhalla-mobile-$VER.aar" | head -1)
+          mkdir -p engine && unzip -oq "$AAR" 'jni/*' -d engine
+          for ABI in arm64-v8a armeabi-v7a; do gzip -9 -c "engine/jni/$ABI/libvalhalla-wrapper.so" > "valhalla-$VER-$ABI.so.gz"; done
+          gh release upload engine valhalla-$VER-*.so.gz --clobber
