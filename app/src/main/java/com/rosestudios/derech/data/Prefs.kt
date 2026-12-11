@@ -50,8 +50,8 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("buildings3d", true)
         set(v) = sp.edit().putBoolean("buildings3d", v).apply()
     var hikingTrails: Boolean
-        get() = sp.getBoolean("hikingTrails", false)
-        set(v) = sp.edit().putBoolean("hikingTrails", v).apply()
+        get() = sp.getBoolean("hikingTrails2", true)
+        set(v) = sp.edit().putBoolean("hikingTrails2", v).apply()
     var van: Boolean
         get() = sp.getBoolean("van", false)
         set(v) = sp.edit().putBoolean("van", v).apply()

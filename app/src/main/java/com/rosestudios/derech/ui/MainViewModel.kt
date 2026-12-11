@@ -216,8 +216,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var centredOnce = false
 
     val tomtomKey: String get() = userTomtomKey.ifBlank { BuildConfig.TOMTOM_API_KEY }
-    val trafficOn: Boolean get() = if (mode == AppMode.DRIVING) trafficDriving else trafficWalking
-    val categories: List<Category> get() = if (mode == AppMode.DRIVING) Categories.driving else Categories.walking
+    /** One traffic switch now that the map has no walk / drive mode. */
+    val trafficOn: Boolean get() = trafficDriving
+    val categories: List<Category> get() = Categories.all
+    /** Directions tabs; the default one (first) comes from Settings > Directions start with. */
     val travelModes: List<TravelMode> get() = TravelMode.forAppMode(mode)
     val home: SavedPlace? get() = saved.firstOrNull { it.label == "Home" }
     val work: SavedPlace? get() = saved.firstOrNull { it.label == "Work" }
@@ -476,9 +478,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         mode = m; prefs.appMode = m
         travelMode = if (m == AppMode.DRIVING) TravelMode.DRIVE else TravelMode.WALK
         if (m == AppMode.DRIVING && locMode == LocMode.COMPASS) { locMode = LocMode.CENTERED; map?.resetNorth() }
-        map?.setDriving(m == AppMode.DRIVING)
         map?.setTraffic(trafficOn, tomtomKey)
-        if (category != null) clearCategory()
     }
 
     // ---------- navigation between screens ----------
@@ -668,7 +668,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val around = map?.target() ?: fix?.geo ?: return
         viewModelScope.launch {
             categoryLoading = true; categoryResults = emptyList(); map?.setResults(emptyList())
-            val radius = if (mode == AppMode.DRIVING) 5000 else 1500
+            val radius = if (c.id in setOf("petrol", "ev", "parking", "carwash", "hotels")) 5000 else 2000
             val r = if (fullyOffline) offline.nearby(c, around, radius).also { if (it.isEmpty() && !offline.hasSearch()) message = "Fully offline is on. Download this area in Offline areas to search it" }
             else try { Search.nearby(c, around, radiusM = radius) }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -1114,7 +1114,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAvoidFerriesPref(v: Boolean) { avoidFerries = v; prefs.avoidFerries = v; if (screen == Screen.DIRECTIONS) loadRoutes() }
     fun setKeepScreenOnPref(v: Boolean) { keepScreenOn = v; prefs.keepScreenOn = v }
 
-    fun setTraffic(on: Boolean) = setTrafficFor(mode, on)
+    fun setTraffic(on: Boolean) = setTrafficFor(AppMode.DRIVING, on)
 
     fun setTrafficFor(m: AppMode, on: Boolean) {
         if (on && tomtomKey.isBlank()) { message = "Add a TomTom key in Settings to see live traffic"; return }

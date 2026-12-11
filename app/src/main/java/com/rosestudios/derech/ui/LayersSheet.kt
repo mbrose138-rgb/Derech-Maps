@@ -1,5 +1,7 @@
 package com.rosestudios.derech.ui
 
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,13 +45,13 @@ fun LayersSheet(vm: MainViewModel, systemDark: Boolean) {
     ModalBottomSheet(onDismissRequest = { vm.showLayers = false }, sheetState = state, containerColor = MaterialTheme.colorScheme.surface) {
         Column(Modifier.navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
             Text("Map details", style = MaterialTheme.typography.titleLarge)
-            Text(if (vm.mode == AppMode.DRIVING) "Driving mode" else "Walking mode", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 LayerTile(Icons.Filled.Traffic, "Traffic", vm.trafficOn, Modifier.weight(1f)) { vm.setTraffic(!vm.trafficOn) }
                 LayerTile(Icons.Filled.ViewInAr, "3D buildings", vm.buildings3d, Modifier.weight(1f)) { vm.set3d(!vm.buildings3d) }
                 LayerTile(Icons.Filled.Hiking, "Hiking trails", vm.hikingTrails, Modifier.weight(1f)) { vm.setHiking(!vm.hikingTrails) }
             }
+
             if (vm.tomtomKey.isBlank()) Text("Live traffic needs a free TomTom key. Add it in Settings.", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
             androidx.compose.material3.TextButton(onClick = { vm.showLayers = false; vm.openOffline() }, modifier = Modifier.padding(top = 6.dp)) {

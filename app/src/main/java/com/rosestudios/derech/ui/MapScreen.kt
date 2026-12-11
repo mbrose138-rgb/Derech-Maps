@@ -70,7 +70,7 @@ fun MapTopBar(vm: MainViewModel, onVoice: () -> Unit) {
                 Icon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    if (vm.mode == AppMode.DRIVING) "Search for a destination" else "Search here",
+                    "Search here",
                     style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, modifier = Modifier.weight(1f),
                 )
@@ -80,10 +80,8 @@ fun MapTopBar(vm: MainViewModel, onVoice: () -> Unit) {
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Spacer(Modifier.width(12.dp))
-            ModeToggle(vm.mode) { vm.setAppMode(it) }
             LazyRow(
-                contentPadding = PaddingValues(start = 8.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(vm.categories, key = { it.id }) { c ->

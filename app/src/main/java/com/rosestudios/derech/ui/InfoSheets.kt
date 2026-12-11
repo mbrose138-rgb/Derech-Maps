@@ -165,6 +165,7 @@ val whatsNew = listOf(
     Change(Icons.Filled.MyLocation, "Smarter blue dot", "Turns grey when there's no GPS signal. Press and hold it for GPS details: accuracy, satellites, coordinates and plus code."),
     Change(Icons.Filled.Wifi, "Wi-Fi helps find you", "Uses the phone's own Wi-Fi location, and BeaconDB on phones without it, so you're found faster indoors."),
     Change(Icons.Filled.Explore, "Re-centre that fits", "Centres on you in the part of the map you can see, and moves back when you close a card."),
+    Change(Icons.Filled.Explore, "Tidier map", "The walk / drive switch is gone. All the category chips are in one row, and footpaths and marked hiking trails show on the map."),
     Change(Icons.Filled.NewReleases, "Drag every card", "Place cards, lists, directions and navigation: drag up to see more, drag down to close."),
     Change(Icons.Filled.GpsFixed, "Google-style routes", "Thicker blue route lines with a dark edge, time bubbles on each route, and the line behind you disappears as you go."),
     Change(Icons.Filled.Speed, "Smooth navigation", "The arrow glides along the road between GPS updates."),

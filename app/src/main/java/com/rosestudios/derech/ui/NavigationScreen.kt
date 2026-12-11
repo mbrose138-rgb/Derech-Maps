@@ -99,7 +99,7 @@ fun BoxScope.NavigationScreen(vm: MainViewModel) {
             if (driving) vm.setVoicePref(!vm.voice) else vm.setWalkingVoicePref(!vm.walkingVoice)
             vm.applyVoice()
         }
-        if (vm.mode == AppMode.DRIVING) {
+        if (driving) {
             Spacer(Modifier.height(10.dp))
             MapFab(Icons.Filled.Traffic, "Live traffic", size = 44.dp, tint = if (vm.trafficOn) GColors.Green else MaterialTheme.colorScheme.onSurfaceVariant) { vm.setTraffic(!vm.trafficOn) }
         }

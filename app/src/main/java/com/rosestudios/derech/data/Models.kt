@@ -39,7 +39,7 @@ enum class TravelMode(val costing: String, val label: String) {
 
     /** Modes shown as tabs in each app mode (walking first or driving first). */
     companion object {
-        fun forAppMode(m: AppMode) = if (m == AppMode.DRIVING) listOf(DRIVE, TRANSIT, WALK, CYCLE) else listOf(WALK, TRANSIT, HIKE, CYCLE, DRIVE)
+        fun forAppMode(m: AppMode) = if (m == AppMode.DRIVING) listOf(DRIVE, TRANSIT, WALK, CYCLE, HIKE) else listOf(WALK, TRANSIT, HIKE, CYCLE, DRIVE)
     }
 }
 
@@ -122,6 +122,22 @@ object Categories {
         Category("toilets", "Toilets", listOf("amenity" to "toilets")),
         Category("atms", "ATMs", listOf("amenity" to "atm", "amenity" to "bank")),
         Category("parks", "Parks", listOf("leisure" to "park")),
+    )
+    /** One set of chips for everyone (the walk / drive switch is gone from the map). */
+    val all = listOf(
+        Category("restaurants", "Restaurants", listOf("amenity" to "restaurant", "amenity" to "fast_food")),
+        Category("coffee", "Coffee", listOf("amenity" to "cafe")),
+        Category("groceries", "Groceries", listOf("shop" to "supermarket", "shop" to "convenience")),
+        Category("petrol", "Petrol", listOf("amenity" to "fuel")),
+        Category("parking", "Parking", listOf("amenity" to "parking")),
+        Category("transit", "Transit", listOf("highway" to "bus_stop", "railway" to "station", "railway" to "tram_stop")),
+        Category("pharmacies", "Pharmacies", listOf("amenity" to "pharmacy")),
+        Category("ev", "EV charging", listOf("amenity" to "charging_station")),
+        Category("atms", "ATMs", listOf("amenity" to "atm", "amenity" to "bank")),
+        Category("toilets", "Toilets", listOf("amenity" to "toilets")),
+        Category("parks", "Parks", listOf("leisure" to "park")),
+        Category("hotels", "Hotels", listOf("tourism" to "hotel")),
+        Category("carwash", "Car wash", listOf("amenity" to "car_wash")),
     )
     val driving = listOf(
         Category("petrol", "Petrol", listOf("amenity" to "fuel")),

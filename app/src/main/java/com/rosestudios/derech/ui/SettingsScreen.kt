@@ -97,7 +97,7 @@ fun SettingsScreen(vm: MainViewModel, systemDark: Boolean, bottomPad: androidx.c
             if (android.os.Build.VERSION.SDK_INT >= 31) item { SwitchRow(Icons.Filled.Palette, "Material You colours", "Use your wallpaper colours, like Shir Player", vm.dynamicColor) { vm.setDynamic(it) } }
             item { SwitchRow(Icons.Filled.SquareFoot, "Miles", if (vm.miles) "Distances in miles and feet" else "Distances in kilometres and metres", vm.miles) { vm.setMilesPref(it) } }
             item {
-                ChoiceRow(Icons.AutoMirrored.Filled.DirectionsWalk, "Start in", listOf("Walking mode", "Driving mode"), vm.mode.ordinal) {
+                ChoiceRow(Icons.AutoMirrored.Filled.DirectionsWalk, "Directions start with", listOf("Walking", "Driving"), vm.mode.ordinal) {
                     vm.setAppMode(AppMode.entries[it])
                 }
             }
@@ -168,10 +168,7 @@ fun SettingsScreen(vm: MainViewModel, systemDark: Boolean, bottomPad: androidx.c
             }
 
             item { SectionTitle("Live traffic") }
-            item { SwitchRow(Icons.Filled.Traffic, "Traffic in driving mode", "Green, orange and red roads from TomTom", vm.trafficDriving) { on ->
-                if (vm.mode == AppMode.DRIVING) vm.setTraffic(on) else vm.setTrafficFor(AppMode.DRIVING, on) } }
-            item { SwitchRow(Icons.Filled.Traffic, "Traffic in walking mode", null, vm.trafficWalking) { on ->
-                if (vm.mode == AppMode.WALKING) vm.setTraffic(on) else vm.setTrafficFor(AppMode.WALKING, on) } }
+            item { SwitchRow(Icons.Filled.Traffic, "Live traffic on the map", "Green, orange and red roads from TomTom", vm.trafficDriving) { vm.setTraffic(it) } }
             item { TomTomKeyRow(vm) }
 
             item { SectionTitle("About") }

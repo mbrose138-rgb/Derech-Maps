@@ -153,7 +153,7 @@ private fun MapHost(vm: MainViewModel, systemDark: Boolean) {
     }
     LaunchedEffect(controller) {
         vm.attachMap(controller, systemDark)
-        controller.init(vm.mapStartGeo(), vm.mapStartZoom(), vm.mapDarkFor(systemDark), vm.mode == AppMode.DRIVING)
+        controller.init(vm.mapStartGeo(), vm.mapStartZoom(), vm.mapDarkFor(systemDark), false) // footpaths always shown
     }
     AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
 }
