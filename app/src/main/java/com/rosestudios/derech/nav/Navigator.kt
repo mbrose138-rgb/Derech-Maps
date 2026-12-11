@@ -25,7 +25,11 @@ data class NavProgress(
 )
 
 /** A voice offered by the phone's speech engines. */
-data class VoiceOption(val name: String, val label: String, val gender: String?, val offline: Boolean, val quality: Int)
+data class VoiceOption(
+    val name: String, val label: String, val gender: String?, val offline: Boolean, val quality: Int,
+    /** Accent, e.g. "United Kingdom"; the phone's own country comes first in the list. */
+    val accent: String = "", val natural: Boolean = false,
+)
 
 /** Follows a route: snaps your position to the line, picks the next turn and speaks it. */
 class Navigator(private val ctx: Context) {
@@ -78,15 +82,60 @@ class Navigator(private val ctx: Context) {
     /** Speech engines installed on the phone: package to name (e.g. Google, SherpaTTS, RHVoice). */
     fun engines(): List<Pair<String, String>> = runCatching { tts?.engines?.map { it.name to it.label } }.getOrNull() ?: emptyList()
 
-    /** Voices for the phone's language, best first. */
+    /**
+     * Voices for the phone's language, one entry per real voice: engines often list the same voice
+     * several times (installed and online copies, "-language" aliases), so those are merged and the
+     * offline copy kept. Grouped by accent (the phone's own country first), then female, male, other.
+     */
     fun voices(): List<VoiceOption> {
         val lang = Locale.getDefault().language
+        val myCountry = Locale.getDefault().country
         val all = runCatching { tts?.voices?.toList() }.getOrNull() ?: return emptyList()
-        return all.filter { v ->
-            v.locale.language == lang && !v.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
-        }.map { v ->
-            VoiceOption(v.name, prettyName(v), guessGender(v.name), !v.isNetworkConnectionRequired, v.quality)
-        }.sortedWith(compareByDescending<VoiceOption> { it.offline }.thenByDescending { it.quality }.thenBy { it.name })
+        val usable = all.filter { v -> v.locale.language == lang && !v.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) }
+        val unique = usable.groupBy { voiceKey(it) }.values.map { copies ->
+            copies.sortedWith(compareBy<android.speech.tts.Voice> { it.isNetworkConnectionRequired }.thenByDescending { it.quality }).first()
+        }
+        val sorted = unique.sortedWith(
+            compareBy<android.speech.tts.Voice> { if (it.locale.country == myCountry) 0 else 1 }
+                .thenBy { it.locale.displayCountry }
+                .thenBy { when (guessGender(it.name)) { "female" -> 0; "male" -> 1; else -> 2 } }
+                .thenBy { it.isNetworkConnectionRequired }
+                .thenByDescending { it.quality }
+                .thenBy { it.name },
+        )
+        // Number them within each accent and gender: "Female 1", "Female 2", "Male 1"...
+        val counters = HashMap<String, Int>()
+        return sorted.map { v ->
+            val g = guessGender(v.name)
+            val accent = v.locale.displayCountry.ifBlank { v.locale.displayLanguage }
+            val n = counters.merge("$accent|$g", 1, Int::plus) ?: 1
+            val who = when (g) { "female" -> "Female"; "male" -> "Male"; else -> "Voice" }
+            VoiceOption(
+                name = v.name, label = "$who $n", gender = g, offline = !v.isNetworkConnectionRequired, quality = v.quality,
+                accent = accent, natural = v.quality >= android.speech.tts.Voice.QUALITY_VERY_HIGH,
+            )
+        }
+    }
+
+    /** Same voice under different names: "en-gb-x-gba-local" and "en-gb-x-gba-network" are one voice. */
+    private fun voiceKey(v: android.speech.tts.Voice): String {
+        val n = v.name.lowercase()
+        val code = Regex("-x-([a-z]{3})").find(n)?.groupValues?.get(1)
+        val base = code ?: n.removeSuffix("-local").removeSuffix("-network").removeSuffix("-language").substringBefore('#')
+        return "${v.locale.toLanguageTag().lowercase()}|$base"
+    }
+
+    /** Say a short sample in a particular voice, without changing the chosen one. */
+    fun preview(voiceName: String) {
+        val t = tts ?: return
+        if (!ttsReady) return
+        val all = runCatching { t.voices?.toList() }.getOrNull() ?: return
+        val v = all.firstOrNull { it.name == voiceName } ?: return
+        val before = runCatching { t.voice }.getOrNull()
+        runCatching { t.setVoice(v) }
+        t.speak("In 200 metres, turn left.", TextToSpeech.QUEUE_FLUSH, null, "preview")
+        // Put the chosen voice back for real directions
+        before?.let { b -> runCatching { t.setVoice(b) } }
     }
 
     /** Pick the chosen voice, or the best voice of the chosen gender. */

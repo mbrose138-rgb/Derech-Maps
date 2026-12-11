@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.LocationSearching
+import androidx.compose.material.icons.filled.LocationDisabled
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Navigation
@@ -109,7 +110,8 @@ fun BoxScope.MapButtons(vm: MainViewModel, bottomPadding: androidx.compose.ui.un
         Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = bottomPadding + 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.End,
     ) {
-        val (locIcon, locTint, locDesc) = when (vm.locMode) {
+        val (locIcon, locTint, locDesc) = if (!vm.locationOn) Triple(Icons.Filled.LocationDisabled, MaterialTheme.colorScheme.onSurfaceVariant, "Location is off")
+        else when (vm.locMode) {
             LocMode.FREE -> Triple(Icons.Filled.LocationSearching, MaterialTheme.colorScheme.onSurfaceVariant, "Show your location")
             LocMode.CENTERED -> Triple(Icons.Filled.MyLocation, MaterialTheme.colorScheme.primary, "Compass mode")
             LocMode.COMPASS -> Triple(Icons.Filled.Explore, MaterialTheme.colorScheme.primary, "Leave compass mode")

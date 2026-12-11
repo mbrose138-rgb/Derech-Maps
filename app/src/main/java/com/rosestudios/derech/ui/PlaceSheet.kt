@@ -60,7 +60,6 @@ import androidx.compose.ui.unit.dp
 import com.rosestudios.derech.data.Format
 import com.rosestudios.derech.data.Place
 
-private val SheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 
 /** Google's place card: name, type, distance, open status and action buttons; drag up for details. */
 @Composable
@@ -69,18 +68,7 @@ fun PlaceSheet(vm: MainViewModel, p: Place) {
     val screenH = LocalConfiguration.current.screenHeightDp
     val dist = vm.fix?.geo?.distanceTo(p.geo)
     val saved = vm.isSaved(p)
-    Surface(
-        shape = SheetShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 12.dp,
-        modifier = Modifier.fillMaxWidth().animateContentSize()
-            .pointerInput(p) {
-                detectVerticalDragGestures { _, drag ->
-                    if (drag < -12) vm.sheetExpanded = true
-                    if (drag > 12) { if (vm.sheetExpanded) vm.sheetExpanded = false else vm.clearSelection() }
-                }
-            },
-    ) {
-        Column(Modifier.navigationBarsPadding().heightIn(max = if (vm.sheetExpanded) (screenH * 0.82f).dp else (screenH * 0.5f).dp)) {
-            SheetHandle(Modifier.clickable { vm.sheetExpanded = !vm.sheetExpanded })
+    DragSheet(expanded = vm.sheetExpanded, onExpandedChange = { vm.sheetExpanded = it }, onDismiss = { vm.clearSelection() }, peek = 0.5f, full = 0.85f) {
             Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f).padding(top = 2.dp)) {
                     Text(p.name, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -119,7 +107,6 @@ fun PlaceSheet(vm: MainViewModel, p: Place) {
                 DetailRow(Icons.Filled.Work, "Set as Work") { vm.setLabel(p, "Work") }
                 Spacer(Modifier.height(16.dp))
             }
-        }
     }
 }
 
@@ -128,9 +115,7 @@ fun PlaceSheet(vm: MainViewModel, p: Place) {
 fun CategorySheet(vm: MainViewModel) {
     val c = vm.category ?: return
     val screenH = LocalConfiguration.current.screenHeightDp
-    Surface(shape = SheetShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 12.dp, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.navigationBarsPadding().heightIn(max = (screenH * 0.48f).dp)) {
-            SheetHandle()
+    DragSheet(expanded = vm.sheetExpanded, onExpandedChange = { vm.sheetExpanded = it }, onDismiss = { vm.clearCategory() }, peek = 0.45f, full = 0.85f) {
             Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(categoryIcon(c.id), null, tint = categoryTint(c.id), modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(10.dp))
@@ -157,7 +142,6 @@ fun CategorySheet(vm: MainViewModel) {
                     if (i < vm.categoryResults.lastIndex) ThinDivider(16.dp)
                 }
             }
-        }
     }
 }
 

@@ -1,39 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Derech icon: a folded map with a park, a river, a blue route and a red pin. -->
+<!-- Derech icon: a big red map pin with a white dot, over the street map background. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <group
-        android:pivotX="54"
-        android:pivotY="54"
-        android:scaleX="0.66"
-        android:scaleY="0.66"
-        android:translateY="2">
-        <!-- folded map panels -->
-        <path android:fillColor="#CEEAD6" android:pathData="M22,33 L43,26 L43,82 L22,89 Z" />
-        <path android:fillColor="#E8F0FE" android:pathData="M43,26 L65,33 L65,89 L43,82 Z" />
-        <path android:fillColor="#CEEAD6" android:pathData="M65,33 L86,26 L86,82 L65,89 Z" />
-        <!-- fold shading -->
-        <path android:fillColor="#000000" android:fillAlpha="0.06" android:pathData="M43,26 L47,27.3 L47,83.3 L43,82 Z" />
-        <path android:fillColor="#000000" android:fillAlpha="0.06" android:pathData="M65,33 L69,31.7 L69,87.7 L65,89 Z" />
-        <!-- park and river -->
-        <path android:fillColor="#81C995" android:pathData="M26,40 C31,37 38,38 39,44 C40,50 33,53 28,51 C24,49 23,43 26,40 Z" />
-        <path android:fillColor="#8AB4F8" android:pathData="M22,70 C32,66 40,74 50,70 C58,67 62,72 65,74 L65,79 C60,77 57,73 50,76 C40,80 32,72 22,76 Z" />
-        <!-- roads -->
-        <path android:strokeColor="#FFFFFF" android:strokeWidth="3" android:fillColor="#00000000" android:pathData="M43,58 L86,46" />
-        <path android:strokeColor="#FFFFFF" android:strokeWidth="3" android:fillColor="#00000000" android:pathData="M74,29 L76,85" />
-        <!-- route -->
-        <path android:strokeColor="#FFFFFF" android:strokeWidth="8" android:strokeLineCap="round" android:fillColor="#00000000"
-            android:pathData="M30,82 C34,66 44,64 52,62 C60,60 64,56 70,52" />
-        <path android:strokeColor="#1A73E8" android:strokeWidth="5" android:strokeLineCap="round" android:fillColor="#00000000"
-            android:pathData="M30,82 C34,66 44,64 52,62 C60,60 64,56 70,52" />
-        <path android:fillColor="#FFFFFF" android:strokeColor="#1A73E8" android:strokeWidth="3"
-            android:pathData="M25.5,82 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0 Z" />
-        <!-- pin -->
-        <path android:fillColor="#EA4335" android:strokeColor="#B31412" android:strokeWidth="1"
-            android:pathData="M70,18 C62.3,18 56,24.3 56,32 C56,42.5 70,54 70,54 C70,54 84,42.5 84,32 C84,24.3 77.7,18 70,18 Z" />
-        <path android:fillColor="#FFFFFF" android:pathData="M64.5,32 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0 Z" />
-    </group>
+    <!-- soft shadow -->
+    <path android:fillColor="#000000" android:fillAlpha="0.18"
+        android:pathData="M56.5,32 C66.2,32 74,39.8 74,49.5 C74,61 56.5,81 56.5,81 C56.5,81 39,61 39,49.5 C39,39.8 46.8,32 56.5,32 Z" />
+    <!-- pin -->
+    <path android:pathData="M54,29 C63.9,29 72,37.1 72,47 C72,59 54,80 54,80 C54,80 36,59 36,47 C36,37.1 44.1,29 54,29 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="40" android:startY="34" android:endX="70" android:endY="70">
+                <item android:offset="0" android:color="#FFFF6B4A" />
+                <item android:offset="0.5" android:color="#FFEA3B2E" />
+                <item android:offset="0.51" android:color="#FFD32A20" />
+                <item android:offset="1" android:color="#FFC5221F" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- white dot -->
+    <path android:fillColor="#FFFFFF" android:pathData="M46.8,46 a7.2,7.2 0 1,0 14.4,0 a7.2,7.2 0 1,0 -14.4,0 Z" />
 </vector>

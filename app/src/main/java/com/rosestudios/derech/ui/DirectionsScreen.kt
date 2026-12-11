@@ -1,5 +1,8 @@
 package com.rosestudios.derech.ui
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -115,10 +118,8 @@ fun BoxScope.DirectionsScreen(vm: MainViewModel) {
     }
 
     // ---- bottom sheet ----
-    Surface(shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), color = cs.surface, shadowElevation = 12.dp,
-        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-        Column(Modifier.navigationBarsPadding()) {
-            SheetHandle()
+    DragSheet(expanded = vm.directionsExpanded, onExpandedChange = { vm.directionsExpanded = it }, onDismiss = null,
+        modifier = Modifier.align(Alignment.BottomCenter), peek = 0.55f, full = 0.85f) {
             if (vm.routeLoading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).height(3.dp))
             val err = vm.routeError
             val r = vm.routes.getOrNull(vm.activeRoute)
@@ -130,7 +131,6 @@ fun BoxScope.DirectionsScreen(vm: MainViewModel) {
                 r != null -> RouteSummary(vm, r)
                 !vm.routeLoading -> Text("Choose a destination", style = MaterialTheme.typography.bodyLarge, color = cs.onSurfaceVariant, modifier = Modifier.padding(20.dp))
             }
-        }
     }
 
     // ---- steps list ----
@@ -174,7 +174,7 @@ private fun OptionsMenu(vm: MainViewModel) {
 private fun RouteSummary(vm: MainViewModel, r: Route) {
     val cs = MaterialTheme.colorScheme
     val fastest = vm.routes.minByOrNull { it.timeS } === r
-    Column(Modifier.padding(horizontal = 20.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(Format.duration(r.timeS), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Medium,
                 color = if (vm.travelMode == TravelMode.DRIVE) GColors.Green else cs.onSurface)
@@ -230,6 +230,25 @@ private fun RouteSummary(vm: MainViewModel, r: Route) {
                 }
             }
         }
+        // Dragged up: the turn-by-turn list right here, like Google
+        if (vm.directionsExpanded) {
+            ThinDivider()
+            r.maneuvers.forEachIndexed { i, m ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(maneuverIcon(m.type), null, tint = cs.onSurface, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.width(20.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(m.instruction, style = MaterialTheme.typography.bodyLarge)
+                        if (m.lengthM > 0) Text(Format.distance(m.lengthM, vm.miles), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                }
+                if (i < r.maneuvers.lastIndex) ThinDivider(44.dp)
+            }
+            Spacer(Modifier.height(16.dp))
+        } else {
+            Text("Drag up for all the steps", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
     }
 }
 
@@ -237,9 +256,8 @@ private fun RouteSummary(vm: MainViewModel, r: Route) {
 fun StepsSheet(vm: MainViewModel, r: Route) {
     val cs = MaterialTheme.colorScheme
     val h = LocalConfiguration.current.screenHeightDp
-    Surface(shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), color = cs.surface, shadowElevation = 16.dp, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.navigationBarsPadding().heightIn(max = (h * 0.75f).dp)) {
-            SheetHandle()
+    DragSheet(expanded = vm.stepsExpanded, onExpandedChange = { vm.stepsExpanded = it }, onDismiss = { vm.showSteps = false },
+        peek = 0.55f, full = 0.9f, elevation = 16.dp) {
             Row(Modifier.padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("${Format.duration(r.timeS)} (${Format.distance(r.lengthM, vm.miles)})", style = MaterialTheme.typography.titleLarge)
@@ -261,7 +279,6 @@ fun StepsSheet(vm: MainViewModel, r: Route) {
                     if (i < r.maneuvers.lastIndex) ThinDivider(64.dp)
                 }
             }
-        }
     }
 }
 

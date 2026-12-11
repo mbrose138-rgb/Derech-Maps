@@ -8,7 +8,7 @@ import java.net.URLEncoder
 
 /** Tiny HTTP helper. The free services (Photon, Overpass, Valhalla) ask for an identifying User-Agent. */
 object Net {
-    const val UA = "Derech/0.2 (Android map app by RoseStudios; https://github.com/mbrose138-rgb/Derech-Maps)"
+    const val UA = "Derech/0.5 (Android map app by RFKosher; https://github.com/mbrose138-rgb/Derech-Maps)"
 
     fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 

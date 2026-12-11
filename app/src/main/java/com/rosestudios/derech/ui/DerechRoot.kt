@@ -44,6 +44,12 @@ fun DerechRoot(vm: MainViewModel) {
     val appDark = isDark(vm.themeMode)
     val density = LocalDensity.current
     var bottomH by remember { mutableStateOf(0.dp) }
+    var topPx by remember { mutableStateOf(0) }
+    var bottomPx by remember { mutableStateOf(0) }
+    // Tell the map how much of it is hidden, so "centre on me" uses the part you can see
+    LaunchedEffect(topPx, bottomPx, vm.screen, vm.pickingArea) {
+        if (vm.screen == Screen.MAP && !vm.pickingArea) vm.setMapInsets(topPx, bottomPx)
+    }
 
     LaunchedEffect(systemDark, vm.themeMode, vm.mapDarkMode) { vm.updateMapDark(systemDark) }
     LaunchedEffect(vm.message) { if (vm.message != null) { delay(2800); vm.message = null } }
@@ -60,7 +66,7 @@ fun DerechRoot(vm: MainViewModel) {
         view.keepScreenOn = vm.screen == Screen.NAVIGATING && vm.keepScreenOn
     }
 
-    BackHandler(enabled = vm.screen != Screen.MAP || vm.pickingArea || vm.selected != null || vm.category != null || vm.showLayers || vm.showSteps || vm.showItinerary || vm.sheetExpanded) {
+    BackHandler(enabled = vm.screen != Screen.MAP || vm.pickingArea || vm.showGpsInfo || vm.showWhatsNew || vm.showUpdate || vm.selected != null || vm.category != null || vm.showLayers || vm.showSteps || vm.showItinerary || vm.sheetExpanded) {
         vm.back()
     }
 
@@ -81,9 +87,9 @@ fun DerechRoot(vm: MainViewModel) {
 
         when (vm.screen) {
             Screen.MAP -> if (vm.pickingArea) AreaPicker(vm) else {
-                MapTopBar(vm, onVoice)
+                Box(Modifier.onSizeChanged { topPx = it.height }) { MapTopBar(vm, onVoice) }
                 MapButtons(vm, bottomH)
-                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomH = with(density) { it.height.toDp() } }) {
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomH = with(density) { it.height.toDp() }; bottomPx = it.height }) {
                     val sel = vm.selected
                     when {
                         sel != null -> PlaceSheet(vm, sel)
@@ -100,11 +106,8 @@ fun DerechRoot(vm: MainViewModel) {
                     Box(Modifier.align(Alignment.BottomCenter)) { StepsSheet(vm, r) }
                 }
                 if (vm.showItinerary) vm.itineraries.getOrNull(vm.activeItinerary)?.let { itn ->
-                    androidx.compose.material3.Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                        color = androidx.compose.material3.MaterialTheme.colorScheme.surface, shadowElevation = 16.dp,
-                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-                        Column(Modifier.navigationBarsPadding()) { SheetHandle(); ItineraryDetail(vm, itn) }
-                    }
+                    DragSheet(expanded = true, onExpandedChange = null, onDismiss = { vm.showItinerary = false },
+                        modifier = Modifier.align(Alignment.BottomCenter), peek = 0.75f, elevation = 16.dp) { ItineraryDetail(vm, itn) }
                 }
             }
             Screen.EMERGENCY -> EmergencyScreen(vm)
@@ -120,6 +123,9 @@ fun DerechRoot(vm: MainViewModel) {
         }
 
         if (vm.showLayers) LayersSheet(vm, systemDark)
+        if (vm.showGpsInfo) GpsInfoSheet(vm)
+        if (vm.showWhatsNew) WhatsNewSheet(vm)
+        if (vm.showUpdate) UpdateDialog(vm)
         MessageBar(vm.message, if (vm.screen == Screen.NAVIGATING) 96.dp else bottomH)
     }
 }

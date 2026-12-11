@@ -62,6 +62,17 @@ class MapController(private val ctx: Context, val view: MapView) {
     private var meAccuracy = 0f
     private var meHeading: Float? = null
     private var meHeadingAccuracy: Float? = null
+    private var meStale = false
+    /** Where the dot is drawn right now (it glides to each new fix instead of jumping). */
+    private var shownGeo: Geo? = null
+    private var shownCourse: Float? = null
+    private var glide: android.animation.ValueAnimator? = null
+    /** Part of the map hidden by the top bar and bottom sheet, in px: centring uses the visible part. */
+    private var insetTop = 0
+    private var insetBottom = 0
+    /** While navigating: how far along the route you are, so the line behind you is hidden. */
+    private var routeProgress: Geo? = null
+    private var progressIndex = 0
     private var navArrow = false
     private var selected: Place? = null
     private var results: List<Place> = emptyList()
@@ -77,6 +88,8 @@ class MapController(private val ctx: Context, val view: MapView) {
 
     var onMapClick: (Geo) -> Unit = {}
     var onMapLongClick: (Geo) -> Unit = {}
+    /** Long press (or tap) on your blue dot. */
+    var onMeClick: () -> Unit = {}
     var onPoiClick: (name: String, cls: String, geo: Geo) -> Unit = { _, _, _ -> }
     var onResultClick: (Int) -> Unit = {}
     var onRouteClick: (Int) -> Unit = {}
@@ -104,7 +117,9 @@ class MapController(private val ctx: Context, val view: MapView) {
             }
             m.cameraPosition = CameraPosition.Builder().target(LatLng(start.lat, start.lon)).zoom(zoom).build()
             m.addOnMapClickListener { ll -> handleClick(ll); true }
-            m.addOnMapLongClickListener { ll -> onMapLongClick(Geo(ll.latitude, ll.longitude)); true }
+            m.addOnMapLongClickListener { ll ->
+                if (hitsMe(ll)) onMeClick() else onMapLongClick(Geo(ll.latitude, ll.longitude)); true
+            }
             m.addOnCameraMoveListener {
                 val cp = m.cameraPosition
                 val t = cp.target
@@ -174,6 +189,24 @@ class MapController(private val ctx: Context, val view: MapView) {
         s.addImage("nav-arrow", navArrowBitmap())
         s.addImage("ic-water", badgeBitmap(Color.parseColor("#1A73E8"), "drop"))
         s.addImage("ic-wc", badgeBitmap(Color.parseColor("#8E24AA"), "WC"))
+        s.addImage("nav-arrow-grey", navArrowBitmap(Color.parseColor("#9AA0A6")))
+    }
+
+    /** Google's route time bubble: blue with white text for the chosen route, white with dark text for others. */
+    private fun bubbleBitmap(text: String, active: Boolean): Bitmap {
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = dp(13f); isFakeBoldText = true
+            color = if (active) Color.WHITE else Color.parseColor("#3C4043")
+        }
+        val w = (tp.measureText(text) + dp(20f)).toInt(); val h = dp(28f).toInt()
+        val b = Bitmap.createBitmap(w + dp(4f).toInt(), h + dp(4f).toInt(), Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        val r = android.graphics.RectF(dp(2f), dp(2f), dp(2f) + w, dp(2f) + h)
+        c.drawRoundRect(android.graphics.RectF(r.left, r.top + dp(1.5f), r.right, r.bottom + dp(1.5f)), dp(8f), dp(8f),
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(60, 0, 0, 0) })
+        c.drawRoundRect(r, dp(8f), dp(8f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (active) Color.parseColor("#1A73E8") else Color.WHITE })
+        c.drawText(text, r.left + dp(10f), r.centerY() + tp.textSize * 0.35f, tp)
+        return b
     }
 
     /** Google's red teardrop pin with a dark dot. */
@@ -239,7 +272,7 @@ class MapController(private val ctx: Context, val view: MapView) {
     }
 
     /** Blue navigation chevron with white border (driving and walking navigation). */
-    private fun navArrowBitmap(): Bitmap {
+    private fun navArrowBitmap(fill: Int = Color.parseColor("#1A73E8")): Bitmap {
         val s = dp(44f).toInt()
         val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
         val c = Canvas(b)
@@ -251,7 +284,7 @@ class MapController(private val ctx: Context, val view: MapView) {
             close()
         }
         c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; setStyle(Paint.Style.STROKE); strokeWidth = dp(4f); strokeJoin = Paint.Join.ROUND })
-        c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1A73E8") })
+        c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill })
         return b
     }
 
@@ -261,7 +294,7 @@ class MapController(private val ctx: Context, val view: MapView) {
 
     private fun addOwnLayers(s: Style) {
         val below = GoogleStyle.firstLabelLayerId(s)
-        for (id in listOf("zones", "route-alt", "route-main", "route-ends", "transit-lines", "transit-stops", "along", "results", "selected", "me")) s.addSource(GeoJsonSource(id, empty()))
+        for (id in listOf("zones", "route-alt", "route-main", "route-ends", "route-bubbles", "transit-lines", "transit-stops", "along", "results", "selected", "me")) s.addSource(GeoJsonSource(id, empty()))
 
         fun addUnder(layer: org.maplibre.android.style.layers.Layer) {
             if (below != null) s.addLayerBelow(layer, below) else s.addLayer(layer)
@@ -273,36 +306,38 @@ class MapController(private val ctx: Context, val view: MapView) {
             PropertyFactory.lineColor("#D93025"), PropertyFactory.lineWidth(2f), PropertyFactory.lineOpacity(0.7f),
             PropertyFactory.lineDasharray(arrayOf(3f, 2f))))
 
-        // Alternative routes: grey with darker edge, under the main route
+        // Routes drawn like Google Maps: lines get thicker as you zoom in.
+        // Alternatives: pale blue-grey with a darker edge, under the chosen route.
         addUnder(LineLayer("route-alt-casing", "route-alt").withProperties(
-            PropertyFactory.lineColor("#8C99A6"), PropertyFactory.lineWidth(9f),
+            PropertyFactory.lineColor("#7B95B5"), PropertyFactory.lineWidth(zoomWidth(6f, 9f, 16f)),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)))
         addUnder(LineLayer("route-alt-line", "route-alt").withProperties(
-            PropertyFactory.lineColor("#BCCAD8"), PropertyFactory.lineWidth(6f),
+            PropertyFactory.lineColor("#B6C8E0"), PropertyFactory.lineWidth(zoomWidth(4f, 6.5f, 12f)),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)))
-        // Main route: Google blue with darker blue edge (solid for driving, dots for walking)
+        // Chosen route: Google blue with a darker blue edge (solid for driving and cycling, blue dots on foot)
         addUnder(LineLayer("route-main-casing", "route-main").withProperties(
-            PropertyFactory.lineColor("#1558B0"), PropertyFactory.lineWidth(10f),
+            PropertyFactory.lineColor("#0F53B6"), PropertyFactory.lineWidth(zoomWidth(7f, 10f, 18f)),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)))
         addUnder(LineLayer("route-main-line", "route-main").withProperties(
-            PropertyFactory.lineColor("#4285F4"), PropertyFactory.lineWidth(7f),
+            PropertyFactory.lineColor("#1A73E8"), PropertyFactory.lineWidth(zoomWidth(4.5f, 7f, 13f)),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)))
         addUnder(LineLayer("route-walk-dots", "route-main").withProperties(
-            PropertyFactory.lineColor("#1A73E8"), PropertyFactory.lineWidth(6f),
-            PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineDasharray(arrayOf(0f, 1.8f)),
+            PropertyFactory.lineColor("#1A73E8"), PropertyFactory.lineWidth(zoomWidth(5f, 7f, 11f)),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+            PropertyFactory.lineDasharray(arrayOf(0f, 1.6f)),
             PropertyFactory.visibility(Property.NONE)))
 
         // Public transport: walking parts as grey dots, each ride in its line colour with a white edge
         addUnder(LineLayer("transit-walk", "transit-lines").withProperties(
-            PropertyFactory.lineColor("#5F6368"), PropertyFactory.lineWidth(5f),
-            PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineDasharray(arrayOf(0f, 1.8f))
+            PropertyFactory.lineColor("#1A73E8"), PropertyFactory.lineWidth(zoomWidth(4f, 6f, 9f)),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineDasharray(arrayOf(0f, 1.6f))
         ).withFilter(Expression.eq(Expression.get("kind"), "walk")))
         addUnder(LineLayer("transit-ride-casing", "transit-lines").withProperties(
-            PropertyFactory.lineColor("#FFFFFF"), PropertyFactory.lineWidth(10f),
+            PropertyFactory.lineColor("#FFFFFF"), PropertyFactory.lineWidth(zoomWidth(7f, 10f, 17f)),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
         ).withFilter(Expression.eq(Expression.get("kind"), "ride")))
         addUnder(LineLayer("transit-ride", "transit-lines").withProperties(
-            PropertyFactory.lineColor(Expression.toColor(Expression.get("color"))), PropertyFactory.lineWidth(7f),
+            PropertyFactory.lineColor(Expression.toColor(Expression.get("color"))), PropertyFactory.lineWidth(zoomWidth(4.5f, 7f, 12f)),
             PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
         ).withFilter(Expression.eq(Expression.get("kind"), "ride")))
         s.addLayer(CircleLayer("transit-stop-dots", "transit-stops").withProperties(
@@ -318,6 +353,12 @@ class MapController(private val ctx: Context, val view: MapView) {
             PropertyFactory.iconImage("pin-dest"), PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
             PropertyFactory.iconAllowOverlap(true), PropertyFactory.iconIgnorePlacement(true)
         ).withFilter(Expression.eq(Expression.get("kind"), "end")))
+
+        // Journey times on each route, like Google's bubbles
+        s.addLayer(SymbolLayer("route-bubbles", "route-bubbles").withProperties(
+            PropertyFactory.iconImage(Expression.get("img")), PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM_LEFT),
+            PropertyFactory.iconAllowOverlap(true), PropertyFactory.iconIgnorePlacement(true),
+            PropertyFactory.symbolSortKey(Expression.get("order"))))
 
         // Drinking water and toilets along a walk, hike or ride
         s.addLayer(SymbolLayer("along-water", "along").withProperties(
@@ -345,8 +386,8 @@ class MapController(private val ctx: Context, val view: MapView) {
 
         // My location: accuracy halo, heading beam, white-ringed blue dot (or nav chevron)
         s.addLayer(CircleLayer("me-accuracy", "me").withProperties(
-            PropertyFactory.circleRadius(0f), PropertyFactory.circleColor("#4285F4"), PropertyFactory.circleOpacity(0.15f),
-            PropertyFactory.circleStrokeColor("#4285F4"), PropertyFactory.circleStrokeOpacity(0.3f), PropertyFactory.circleStrokeWidth(1f),
+            PropertyFactory.circleRadius(0f), PropertyFactory.circleColor(staleColor("#4285F4", "#9AA0A6")), PropertyFactory.circleOpacity(0.15f),
+            PropertyFactory.circleStrokeColor(staleColor("#4285F4", "#9AA0A6")), PropertyFactory.circleStrokeOpacity(0.3f), PropertyFactory.circleStrokeWidth(1f),
             PropertyFactory.circlePitchAlignment(Property.CIRCLE_PITCH_ALIGNMENT_MAP)))
         s.addLayer(SymbolLayer("me-heading", "me").withProperties(
             PropertyFactory.iconImage(Expression.get("cone")), PropertyFactory.iconRotate(Expression.get("heading")),
@@ -355,17 +396,28 @@ class MapController(private val ctx: Context, val view: MapView) {
             PropertyFactory.iconAllowOverlap(true), PropertyFactory.iconIgnorePlacement(true)
         ).withFilter(Expression.has("heading")))
         s.addLayer(CircleLayer("me-dot", "me").withProperties(
-            PropertyFactory.circleRadius(8f), PropertyFactory.circleColor("#1A73E8"),
+            PropertyFactory.circleRadius(8f), PropertyFactory.circleColor(staleColor("#1A73E8", "#9AA0A6")),
             PropertyFactory.circleStrokeColor("#FFFFFF"), PropertyFactory.circleStrokeWidth(2.5f)))
         s.addLayer(SymbolLayer("me-nav", "me").withProperties(
-            PropertyFactory.iconImage("nav-arrow"), PropertyFactory.iconRotate(Expression.get("course")),
+            PropertyFactory.iconImage(Expression.switchCase(Expression.get("stale"), Expression.literal("nav-arrow-grey"), Expression.literal("nav-arrow"))),
+            PropertyFactory.iconRotate(Expression.get("course")),
             PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
             PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP),
             PropertyFactory.iconAllowOverlap(true), PropertyFactory.iconIgnorePlacement(true),
             PropertyFactory.visibility(Property.NONE)))
     }
 
+    /** Width that grows with zoom: thin when zoomed out, thick close up. */
+    private fun zoomWidth(z10: Float, z14: Float, z18: Float): Expression = Expression.interpolate(
+        Expression.exponential(1.5f), Expression.zoom(),
+        Expression.stop(10, z10), Expression.stop(14, z14), Expression.stop(18, z18))
+
+    /** Blue while your position is live; grey when there's no signal (like Google's grey dot). */
+    private fun staleColor(live: String, stale: String): Expression =
+        Expression.switchCase(Expression.get("stale"), Expression.color(Color.parseColor(stale)), Expression.color(Color.parseColor(live)))
+
     private fun redrawAll() {
+        setNavArrow(navArrow)
         drawMe(); drawSelected(); drawResults(); drawRoutes(); drawTransit(); drawZones(); drawAlong()
         setTraffic(trafficOn, trafficKey, force = true)
         setHikingTrails(hikingOn, force = true)
@@ -373,10 +425,48 @@ class MapController(private val ctx: Context, val view: MapView) {
 
     // ---------- location ----------
 
-    fun setMyLocation(geo: Geo?, accuracy: Float, heading: Float?, course: Float?, headingAccuracy: Float? = null) {
-        meGeo = geo; meAccuracy = accuracy; meHeading = if (navArrow) course ?: heading else heading
-        meHeadingAccuracy = headingAccuracy
-        drawMe()
+    /**
+     * Your position. [stale] draws the dot grey (no fresh signal). Each new position glides from
+     * the old one over about a second, so the dot moves smoothly instead of jumping.
+     */
+    fun setMyLocation(geo: Geo?, accuracy: Float, heading: Float?, course: Float?, headingAccuracy: Float? = null, stale: Boolean = false) {
+        val newHeading = if (navArrow) course ?: heading else heading
+        meAccuracy = accuracy; meHeadingAccuracy = headingAccuracy; meStale = stale
+        val from = shownGeo
+        val target = meGeo
+        meGeo = geo
+        if (geo == null || from == null || from.distanceTo(geo) > 500 || from.distanceTo(geo) < 0.3) {
+            if (geo == null || target != geo) { glide?.cancel(); shownGeo = geo }
+            meHeading = newHeading; shownCourse = newHeading
+            drawMe(); return
+        }
+        if (target == geo) { meHeading = newHeading; if (glide?.isRunning != true) shownCourse = newHeading; drawMe(); return }
+        // A new fix: glide there
+        glide?.cancel()
+        val startCourse = shownCourse
+        meHeading = newHeading
+        glide = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 950
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener { a ->
+                val t = a.animatedFraction
+                shownGeo = Geo(from.lat + (geo.lat - from.lat) * t, from.lon + (geo.lon - from.lon) * t)
+                shownCourse = if (startCourse != null && newHeading != null) {
+                    var d = newHeading - startCourse; if (d > 180) d -= 360; if (d < -180) d += 360
+                    (startCourse + d * t + 360) % 360
+                } else newHeading
+                drawMe()
+            }
+            start()
+        }
+    }
+
+    /** True if a screen tap at [ll] is on your blue dot. */
+    private fun hitsMe(ll: LatLng): Boolean {
+        val m = map ?: return false; val g = shownGeo ?: return false
+        val a = m.projection.toScreenLocation(ll)
+        val b = m.projection.toScreenLocation(LatLng(g.lat, g.lon))
+        return kotlin.math.hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble()) < dp(26f)
     }
 
     fun setNavArrow(on: Boolean) {
@@ -391,22 +481,26 @@ class MapController(private val ctx: Context, val view: MapView) {
 
     private fun drawMe() {
         val s = style ?: return
-        val g = meGeo
+        val g = shownGeo ?: meGeo
         val src = s.getSourceAs<GeoJsonSource>("me") ?: return
         if (g == null) { src.setGeoJson(empty()); return }
         val f = Feature.fromGeometry(Point.fromLngLat(g.lon, g.lat))
-        meHeading?.let { f.addNumberProperty("heading", it); f.addNumberProperty("course", it) }
+        f.addBooleanProperty("stale", meStale)
+        val h = shownCourse ?: meHeading
+        // No compass beam while the position is old: it would point from the wrong place
+        if (h != null && !meStale) f.addNumberProperty("heading", h)
+        if (h != null) f.addNumberProperty("course", h)
         // Beam width follows compass accuracy, like Google: narrow when sure, wide when not
         val acc = meHeadingAccuracy ?: 30f
         f.addStringProperty("cone", when { acc <= 20f -> "cone-narrow"; acc <= 40f -> "cone-mid"; else -> "cone-wide" })
-        if (meHeading == null) f.addNumberProperty("course", 0)
+        if (h == null) f.addNumberProperty("course", 0)
         src.setGeoJson(FeatureCollection.fromFeatures(listOf(f)))
         updateAccuracyRadius()
     }
 
     /** Accuracy halo in metres -> screen size at the current zoom (MapLibre uses 512px world tiles). */
     private fun updateAccuracyRadius() {
-        val m = map ?: return; val s = style ?: return; val g = meGeo ?: return
+        val m = map ?: return; val s = style ?: return; val g = shownGeo ?: meGeo ?: return
         val mpp = 40075016.686 * cos(Math.toRadians(g.lat)) / (512.0 * 2.0.pow(m.cameraPosition.zoom))
         val r = (meAccuracy / mpp).toFloat().coerceIn(0f, 400f)
         s.getLayer("me-accuracy")?.setProperties(PropertyFactory.circleRadius(if (r < 10f) 0f else r))
@@ -442,11 +536,75 @@ class MapController(private val ctx: Context, val view: MapView) {
 
     private fun line(r: Route) = LineString.fromLngLats(r.shape.map { Point.fromLngLat(it.lon, it.lat) })
 
+    /** While navigating, only the part of the route still ahead is drawn (it starts at your arrow). */
+    fun setRouteProgress(at: Geo?) {
+        routeProgress = at
+        if (at == null) progressIndex = 0
+        drawRoutes()
+    }
+
+    private fun remainingLine(r: Route, at: Geo): LineString {
+        val pts = r.shape
+        if (pts.size < 2) return line(r)
+        // Nearest segment, searching forward from last time (you rarely go backwards)
+        var best = progressIndex.coerceIn(0, pts.size - 2); var bestD = Double.MAX_VALUE
+        val from = (progressIndex - 5).coerceAtLeast(0)
+        for (i in from until pts.size - 1) {
+            val d = segDist(at, pts[i], pts[i + 1])
+            if (d < bestD) { bestD = d; best = i }
+            if (i > progressIndex + 400 && bestD < 15) break
+        }
+        progressIndex = best
+        val rest = listOf(at) + pts.subList(best + 1, pts.size)
+        return LineString.fromLngLats(rest.map { Point.fromLngLat(it.lon, it.lat) })
+    }
+
+    private fun segDist(p: Geo, a: Geo, b: Geo): Double {
+        val k = cos(Math.toRadians(p.lat))
+        val ax = (a.lon - p.lon) * k; val ay = a.lat - p.lat
+        val bx = (b.lon - p.lon) * k; val by = b.lat - p.lat
+        val dx = bx - ax; val dy = by - ay
+        val len = dx * dx + dy * dy
+        val t = if (len == 0.0) 0.0 else (-(ax * dx + ay * dy) / len).coerceIn(0.0, 1.0)
+        val x = ax + t * dx; val y = ay + t * dy
+        return kotlin.math.sqrt(x * x + y * y) * 111_320.0
+    }
+
+    /** A point on route [r] that is far from the other routes, for its time bubble. */
+    private fun bubbleSpot(r: Route, others: List<Route>): Geo {
+        val pts = r.shape
+        if (others.isEmpty() || pts.size < 3) return pts[(pts.size * 0.45).toInt().coerceIn(0, pts.lastIndex)]
+        val step = (pts.size / 40).coerceAtLeast(1)
+        var best = pts[pts.size / 2]; var bestD = -1.0
+        for (i in (pts.size / 6) until (pts.size * 5 / 6) step step) {
+            val p = pts[i]
+            val d = others.minOf { o -> o.shape.filterIndexed { j, _ -> j % step == 0 }.minOf { it.distanceTo(p) } }
+            if (d > bestD) { bestD = d; best = p }
+        }
+        return best
+    }
+
+    private fun drawBubbles(s: Style) {
+        val src = s.getSourceAs<GeoJsonSource>("route-bubbles") ?: return
+        if (routes.size < 2 || routeProgress != null) { src.setGeoJson(empty()); return }
+        val feats = routes.mapIndexed { i, r ->
+            val img = "route-bubble-$i"
+            s.addImage(img, bubbleBitmap(com.rosestudios.derech.data.Format.duration(r.timeS), i == activeRoute))
+            val p = bubbleSpot(r, routes.filterIndexed { j, _ -> j != i })
+            Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat)).also {
+                it.addStringProperty("img", img); it.addNumberProperty("idx", i)
+                it.addNumberProperty("order", if (i == activeRoute) 1 else 0)
+            }
+        }
+        src.setGeoJson(FeatureCollection.fromFeatures(feats))
+    }
+
     private fun drawRoutes() {
         val s = style ?: return
         val main = routes.getOrNull(activeRoute)
+        val at = routeProgress
         s.getSourceAs<GeoJsonSource>("route-main")?.setGeoJson(
-            if (main == null) empty() else FeatureCollection.fromFeatures(listOf(Feature.fromGeometry(line(main)))))
+            if (main == null) empty() else FeatureCollection.fromFeatures(listOf(Feature.fromGeometry(if (at != null) remainingLine(main, at) else line(main)))))
         s.getSourceAs<GeoJsonSource>("route-alt")?.setGeoJson(FeatureCollection.fromFeatures(
             routes.mapIndexedNotNull { i, r -> if (i == activeRoute) null else Feature.fromGeometry(line(r)).also { it.addNumberProperty("idx", i) } }))
         val ends = routeEnds
@@ -458,6 +616,7 @@ class MapController(private val ctx: Context, val view: MapView) {
         s.getLayer("route-main-casing")?.setProperties(PropertyFactory.visibility(solid))
         s.getLayer("route-main-line")?.setProperties(PropertyFactory.visibility(solid))
         s.getLayer("route-walk-dots")?.setProperties(PropertyFactory.visibility(if (walkingRoute) Property.VISIBLE else Property.NONE))
+        drawBubbles(s)
     }
 
     // ---------- zones and amenities ----------
@@ -539,7 +698,8 @@ class MapController(private val ctx: Context, val view: MapView) {
         if (now - lastRotate < 90) return
         lastRotate = now
         m.moveCamera(CameraUpdateFactory.newCameraPosition(
-            CameraPosition.Builder(m.cameraPosition).target(LatLng(g.lat, g.lon)).bearing(heading.toDouble()).tilt(0.0).build()))
+            CameraPosition.Builder(m.cameraPosition).target(LatLng(g.lat, g.lon)).bearing(heading.toDouble()).tilt(0.0)
+                .padding(0.0, insetTop.toDouble(), 0.0, insetBottom.toDouble()).build()))
     }
 
     // ---------- live traffic (TomTom) ----------
@@ -570,7 +730,8 @@ class MapController(private val ctx: Context, val view: MapView) {
         m.queryRenderedFeatures(box, "results-dots", "results-labels").firstOrNull()?.let { f ->
             f.getNumberProperty("idx")?.toInt()?.let { onResultClick(it); return }
         }
-        m.queryRenderedFeatures(box, "route-alt-line", "route-alt-casing").firstOrNull()?.let { f ->
+        if (hitsMe(ll)) { onMeClick(); return }
+        m.queryRenderedFeatures(box, "route-bubbles", "route-alt-line", "route-alt-casing").firstOrNull()?.let { f ->
             f.getNumberProperty("idx")?.toInt()?.let { onRouteClick(it); return }
         }
         val poiIds = GoogleStyle.poiLayerIds(s)
@@ -589,9 +750,25 @@ class MapController(private val ctx: Context, val view: MapView) {
 
     // ---------- camera ----------
 
+    /**
+     * Tell the map how much of it is covered by the top bar and the bottom sheet (px), so "centre"
+     * means the middle of the part you can see.
+     */
+    fun setInsets(top: Int, bottom: Int) {
+        insetTop = top; insetBottom = if (view.height > 0) bottom.coerceAtMost((view.height * 0.6).toInt()) else bottom
+    }
+
+    /** Is this point hidden under the bottom sheet or top bar (or off screen)? */
+    fun isCovered(g: Geo): Boolean {
+        val m = map ?: return false
+        val p = m.projection.toScreenLocation(LatLng(g.lat, g.lon))
+        return p.y > view.height - insetBottom - dp(24f) || p.y < insetTop + dp(24f) || p.x < 0 || p.x > view.width
+    }
+
     fun moveTo(g: Geo, zoom: Double? = null, animate: Boolean = true) {
         val m = map ?: return
         val builder = CameraPosition.Builder().target(LatLng(g.lat, g.lon))
+            .padding(0.0, insetTop.toDouble(), 0.0, insetBottom.toDouble())
         if (zoom != null) builder.zoom(zoom)
         val pos = builder.build()
         if (animate) m.animateCamera(CameraUpdateFactory.newCameraPosition(pos), 700) else m.moveCamera(CameraUpdateFactory.newCameraPosition(pos))
@@ -604,7 +781,7 @@ class MapController(private val ctx: Context, val view: MapView) {
         if (points.size == 1 || points.all { it == points[0] }) { moveTo(points[0], 15.0); return }
         runCatching {
             val b = LatLngBounds.Builder().includes(points.map { LatLng(it.lat, it.lon) }).build()
-            m.animateCamera(CameraUpdateFactory.newLatLngBounds(b, side, top, side, bottom), 800)
+            m.animateCamera(CameraUpdateFactory.newLatLngBounds(b, side, maxOf(top, insetTop + side), side, maxOf(bottom, insetBottom + side)), 800)
         }
     }
 
@@ -628,6 +805,13 @@ class MapController(private val ctx: Context, val view: MapView) {
     /** What's on screen: [west, south, east, north]. */
     fun visibleBox(): DoubleArray? = map?.projection?.visibleRegion?.latLngBounds?.let {
         doubleArrayOf(it.longitudeWest, it.latitudeSouth, it.longitudeEast, it.latitudeNorth)
+    }
+
+    /** The map area inside a rectangle on screen (px): [west, south, east, north]. */
+    fun boxFromScreen(left: Float, top: Float, right: Float, bottom: Float): DoubleArray? {
+        val pr = map?.projection ?: return null
+        val corners = listOf(PointF(left, top), PointF(right, top), PointF(left, bottom), PointF(right, bottom)).map { pr.fromScreenLocation(it) }
+        return doubleArrayOf(corners.minOf { it.longitude }, corners.minOf { it.latitude }, corners.maxOf { it.longitude }, corners.maxOf { it.latitude })
     }
 
     fun target(): Geo? = map?.cameraPosition?.target?.let { Geo(it.latitude, it.longitude) }

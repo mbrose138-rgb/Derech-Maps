@@ -100,6 +100,18 @@ class Prefs(ctx: Context) {
     var keepScreenOn: Boolean
         get() = sp.getBoolean("screenOn", true)
         set(v) = sp.edit().putBoolean("screenOn", v).apply()
+    /** Look up nearby Wi-Fi on BeaconDB to help when GPS is weak. */
+    var wifiLocation: Boolean
+        get() = sp.getBoolean("wifiLocation", true)
+        set(v) = sp.edit().putBoolean("wifiLocation", v).apply()
+    /** Version whose "What's new" has been seen ("" on a fresh install). */
+    var lastSeenVersion: String
+        get() = sp.getString("lastSeenVersion", "") ?: ""
+        set(v) = sp.edit().putString("lastSeenVersion", v).apply()
+    /** True once the app has run at least once (so updates can show "What's new"). */
+    var hasRunBefore: Boolean
+        get() = sp.contains("lastLat") || sp.contains("mode") || sp.getBoolean("hasRun", false)
+        set(v) = sp.edit().putBoolean("hasRun", v).apply()
 
     var lastLat: Double
         get() = sp.getFloat("lastLat", 51.5074f).toDouble()

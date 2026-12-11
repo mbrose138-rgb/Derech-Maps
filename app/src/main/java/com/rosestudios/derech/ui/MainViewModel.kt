@@ -56,7 +56,7 @@ enum class LocMode { FREE, CENTERED, COMPASS }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     val prefs = Prefs(app)
-    val tracker = LocationTracker(app)
+    val tracker = LocationTracker(app, viewModelScope)
     private val navigator = Navigator(app)
     private var map: MapController? = null
 
@@ -86,6 +86,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var voiceName by mutableStateOf(prefs.voiceName); private set
     var ttsEngine by mutableStateOf(prefs.ttsEngine); private set
     var pauseMusic by mutableStateOf(prefs.pauseMusic); private set
+    var wifiLocation by mutableStateOf(prefs.wifiLocation); private set
     var voiceOptions by mutableStateOf<List<VoiceOption>>(emptyList()); private set
     var engineOptions by mutableStateOf<List<Pair<String, String>>>(emptyList()); private set
 
@@ -138,11 +139,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf<String?>(null)
     var locMode by mutableStateOf(LocMode.FREE); private set
     private var lastCentre: Geo? = null
+    /** No fresh position (GPS lost or location switched off): the dot turns grey. */
+    var locationStale by mutableStateOf(false); private set
+    var locationOn by mutableStateOf(true); private set
+    var satellites by mutableStateOf<com.rosestudios.derech.data.Satellites?>(null); private set
+    /** GPS details sheet (long-press the blue dot). */
+    var showGpsInfo by mutableStateOf(false)
+    /** "What's new" sheet, shown once after an update and from Settings. */
+    var showWhatsNew by mutableStateOf(false)
+    // in-app updates from GitHub
+    val updater = com.rosestudios.derech.data.Updater(app)
+    var update by mutableStateOf<com.rosestudios.derech.data.AppUpdate?>(null); private set
+    var showUpdate by mutableStateOf(false)
+    var updateChecking by mutableStateOf(false); private set
+    var updateProgress by mutableStateOf<Float?>(null); private set
+    var updateStatus by mutableStateOf<String?>(null); private set
+    private var insetTop = 0
+    private var insetBottom = 0
+    private var insetJob: Job? = null
 
     // search
     var query by mutableStateOf(""); private set
     var suggestions by mutableStateOf<List<Place>>(emptyList()); private set
     var searching by mutableStateOf(false); private set
+    /** Why the last search found nothing, when it was a problem rather than no matches. */
+    var searchError by mutableStateOf<String?>(null); private set
     var recentQueries by mutableStateOf(prefs.loadQueries()); private set
     var recents by mutableStateOf(prefs.loadRecents()); private set
     private var searchJob: Job? = null
@@ -171,6 +192,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The shown routes were planned on the phone from a downloaded pack. */
     var routesOffline by mutableStateOf(false); private set
     var showSteps by mutableStateOf(false)
+    /** Bottom sheets dragged up to full height. */
+    var directionsExpanded by mutableStateOf(false)
+    var stepsExpanded by mutableStateOf(false)
+    var navExpanded by mutableStateOf(false)
     var pickingFor by mutableStateOf<String?>(null) // "origin" / "destination" / "Home" / "Work" while search is used to pick
     var pendingStart = false // "Start" on the place card: start navigating as soon as the route is ready
 
@@ -205,7 +230,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         navigator.gender = prefs.voiceGender; navigator.voiceName = prefs.voiceName; navigator.pauseMusic = prefs.pauseMusic
         navigator.onVoicesReady = { voiceOptions = navigator.voices(); engineOptions = navigator.engines() }
         if (prefs.ttsEngine.isNotBlank()) navigator.initEngine(prefs.ttsEngine)
+        tracker.wifiLookup = prefs.wifiLocation
         viewModelScope.launch { tracker.fix.collect { f -> fix = f; onFix(f) } }
+        viewModelScope.launch { tracker.satellites.collect { satellites = it } }
+        // Every few seconds: is the position still live? (grey dot when it isn't)
+        viewModelScope.launch {
+            while (true) {
+                delay(2000)
+                locationOn = tracker.locationOn()
+                val stale = isStale(fix)
+                if (stale != locationStale) { locationStale = stale; pushLocation() }
+            }
+        }
+        // "What's new" once after an update
+        val v = BuildConfig.VERSION_NAME.substringBefore('-')
+        if (prefs.lastSeenVersion != v) {
+            if (prefs.hasRunBefore) showWhatsNew = true
+            prefs.lastSeenVersion = v
+        }
+        prefs.hasRunBefore = true
+        // Look for a newer build twice a day at most
+        if (System.currentTimeMillis() - updater.lastCheck > 12 * 3600_000L) viewModelScope.launch { delay(6000); checkForUpdate(manual = false) }
         viewModelScope.launch {
             tracker.heading.collect { h ->
                 heading = h; pushLocation()
@@ -231,9 +276,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         c.onCameraMoved = { b, _, _ -> mapBearing = b }
         c.styleProvider = { styleChoice() }
-        c.onCameraIdle = { c.refreshStyle(); if (pickingArea) pickBox = c.visibleBox() }
+        c.onCameraIdle = { c.refreshStyle(); if (pickingArea) onAreaCameraIdle?.invoke() }
         c.onMapClick = { onMapTap() }
         c.onMapLongClick = { g -> dropPin(g) }
+        c.onMeClick = { showGpsInfo = true }
+        c.setInsets(insetTop, insetBottom)
         c.onPoiClick = { name, cls, g -> openPoi(name, cls, g) }
         c.onResultClick = { i -> categoryResults.getOrNull(i)?.let { select(it, fromList = true) } }
         c.onRouteClick = { i -> chooseRoute(i) }
@@ -290,7 +337,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (granted) tracker.start(fast = true)
     }
 
+    /** Old position: none for 30 s (GPS lost), or location switched off. */
+    private fun isStale(f: Fix?): Boolean = f == null || !tracker.locationOn() || f.ageMs > 30_000
+
     private fun onFix(f: Fix?) {
+        locationStale = isStale(f)
         pushLocation()
         if (f == null) return
         if (!centredOnce && screen == Screen.MAP && selected == null) { centredOnce = true; map?.moveTo(f.geo, 15.5) }
@@ -302,16 +353,106 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun pushLocation() {
         val f = fix
-        val course = progress?.courseDeg ?: f?.bearing
+        val p = progress
+        val course = p?.courseDeg ?: f?.bearing
         // Only pass a heading while the compass is really sending readings (none on phones without one)
         val h = if (tracker.headingFresh()) heading else null
-        map?.setMyLocation(f?.geo, f?.accuracyM ?: 0f, h, course, tracker.headingAccuracy.value)
+        // Navigating and on the route: the arrow sits on the line and slides along it
+        val at = if (screen == Screen.NAVIGATING && p != null && p.offRouteM < 30) p.snapped else f?.geo
+        map?.setMyLocation(at, f?.accuracyM ?: 0f, h, course, tracker.headingAccuracy.value, stale = locationStale)
     }
+
+    /**
+     * How much of the map the top bar and bottom sheet cover (px). Changes as sheets open, close
+     * and are dragged; when following your location the map re-centres in the part you can see.
+     */
+    fun setMapInsets(top: Int, bottom: Int) {
+        if (top == insetTop && bottom == insetBottom) return
+        val grew = bottom > insetBottom + 40
+        insetTop = top; insetBottom = bottom
+        map?.setInsets(top, bottom)
+        insetJob?.cancel()
+        insetJob = viewModelScope.launch {
+            delay(180) // wait until the sheet stops moving
+            if (screen != Screen.MAP || pickingArea) return@launch
+            val f = fix
+            val sel = selected
+            when {
+                locMode == LocMode.CENTERED && f != null -> { lastCentre = f.geo; map?.moveTo(f.geo) }
+                locMode == LocMode.COMPASS && f != null && heading != null -> map?.rotateWith(f.geo, heading!!)
+                // A sheet came up over the chosen place: slide the map so the pin shows above it
+                grew && sel != null && map?.isCovered(sel.geo) == true -> map?.moveTo(sel.geo)
+            }
+        }
+    }
+
+    /** Copy-ready description of where you are, for the GPS details sheet. */
+    fun locationSourceLabel(f: Fix?): String = when (f?.source) {
+        null -> "No position yet"
+        "gps" -> "GPS"
+        "fused" -> "GPS, Wi-Fi and mobile network"
+        "network" -> "Wi-Fi and mobile network"
+        "wifi" -> "Nearby Wi-Fi (BeaconDB)"
+        "last" -> "Last known position"
+        else -> f.source
+    }
+
+    fun openLocationSettings() {
+        runCatching {
+            getApplication<Application>().startActivity(android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    fun checkForUpdate(manual: Boolean = true) {
+        if (updateChecking || fullyOffline) { if (manual && fullyOffline) message = "Turn off Fully offline to check for updates"; return }
+        viewModelScope.launch {
+            updateChecking = true; updateStatus = null
+            runCatching { updater.check() }
+                .onSuccess { u ->
+                    update = u
+                    updateStatus = if (u == null) "You have the latest version" else "Version ${u.versionName} (build ${u.versionCode}) is ready"
+                    if (u != null) showUpdate = true else if (manual) message = "Derech is up to date"
+                }
+                .onFailure { e -> updateStatus = "Couldn't check (${shortError(e)})"; if (manual) message = updateStatus }
+            updateChecking = false
+        }
+    }
+
+    /** Download the new version, then open Android's installer. */
+    fun installUpdate() {
+        val u = update ?: return
+        if (!updater.canInstall()) {
+            message = "Allow Derech to install updates, then tap Update again"
+            updater.openInstallPermission(); return
+        }
+        if (updateProgress != null) return
+        val id = runCatching { updater.download(u) }.getOrElse { message = "Couldn't start the download"; return }
+        viewModelScope.launch {
+            updateProgress = 0f
+            while (true) {
+                delay(700)
+                val p = updater.progress(id)
+                if (p < 0) { updateProgress = null; message = "Update download failed. Try again"; return@launch }
+                updateProgress = p
+                if (p >= 1f) break
+            }
+            updateProgress = null; showUpdate = false
+            if (!updater.sameSignature(u)) {
+                message = "This build is signed with a different key. Uninstall Derech once, then install it"
+            }
+            runCatching { updater.install(u) }.onFailure { message = "Couldn't open the installer" }
+        }
+    }
+
+    fun setWifiLocationPref(v: Boolean) { wifiLocation = v; prefs.wifiLocation = v; tracker.wifiLookup = v }
 
     fun myLocation() {
         if (!hasLocationPermission) { message = "Allow location access to see where you are"; return }
         val f = fix
         if (f == null) { message = if (tracker.gpsEnabled()) "Finding your location…" else "Turn on location in your phone's settings"; return }
+        if (locationStale && !tracker.locationOn()) message = "Location is off. Showing where you were last"
+        else if (locationStale) message = "Waiting for GPS. Showing your last position"
         if (screen == Screen.NAVIGATING) { following = true; return }
         when (locMode) {
             LocMode.FREE -> { map?.moveTo(f.geo, maxOf(map?.zoom() ?: 15.0, 15.5)); lastCentre = f.geo; locMode = LocMode.CENTERED }
@@ -350,17 +491,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Back button. Returns false when the app should close. */
     fun back(): Boolean {
         when {
+            showGpsInfo -> showGpsInfo = false
+            showWhatsNew -> showWhatsNew = false
+            showUpdate -> showUpdate = false
             pickingArea -> { pickingArea = false; screen = Screen.OFFLINE }
             showLayers -> showLayers = false
+            stepsExpanded && showSteps -> stepsExpanded = false
             showSteps -> showSteps = false
             showItinerary -> showItinerary = false
             screen == Screen.EMERGENCY -> screen = screenBeforeEmergency
             screen == Screen.OFFLINE -> screen = screenBeforeOffline
+            screen == Screen.NAVIGATING && navExpanded -> navExpanded = false
             screen == Screen.NAVIGATING -> stopNavigation()
             screen == Screen.SEARCH -> {
                 screen = when (pickingFor) { "origin", "destination" -> Screen.DIRECTIONS; "Home", "Work" -> Screen.SAVED; else -> Screen.MAP }
                 pickingFor = null
             }
+            screen == Screen.DIRECTIONS && directionsExpanded -> directionsExpanded = false
             screen == Screen.DIRECTIONS -> closeDirections()
             screen == Screen.SAVED || screen == Screen.SETTINGS -> goTab(Tab.EXPLORE)
             sheetExpanded -> sheetExpanded = false
@@ -386,7 +533,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         searchJob = viewModelScope.launch {
             delay(300)
             searching = true
-            suggestions = searchAnywhere(q)
+            val r = searchAnywhere(q)
+            // A slow answer for older text must not replace newer results
+            if (query != q) return@launch
+            suggestions = r
             searching = false
         }
     }
@@ -414,6 +564,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             "origin" -> { origin = if (p.name == "Your location") null else p; pickingFor = null; screen = Screen.DIRECTIONS; loadRoutes() }
             "destination" -> { destination = p; pickingFor = null; screen = Screen.DIRECTIONS; loadRoutes() }
             "Home", "Work" -> { setLabel(p, pickingFor!!); pickingFor = null; screen = Screen.SAVED; tab = Tab.SAVED }
+            "area" -> { pickingFor = null; screen = Screen.MAP; pickingArea = true; map?.moveTo(p.geo, 12.0) }
             else -> { screen = Screen.MAP; tab = Tab.EXPLORE; select(p) }
         }
     }
@@ -518,9 +669,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             categoryLoading = true; categoryResults = emptyList(); map?.setResults(emptyList())
             val radius = if (mode == AppMode.DRIVING) 5000 else 1500
-            val r = if (fullyOffline || !offline.online()) offline.nearby(c, around, radius).also { if (it.isEmpty() && !offline.hasSearch()) message = "You're offline. Download this area in Offline areas to search it" }
-            else runCatching { Search.nearby(c, around, radiusM = radius) }
-                .getOrElse { e -> offline.nearby(c, around, radius).ifEmpty { message = "Couldn't load places (${shortError(e)})"; emptyList() } }
+            val r = if (fullyOffline) offline.nearby(c, around, radius).also { if (it.isEmpty() && !offline.hasSearch()) message = "Fully offline is on. Download this area in Offline areas to search it" }
+            else try { Search.nearby(c, around, radiusM = radius) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { offline.nearby(c, around, radius).ifEmpty { message = "Couldn't load places (${shortError(e)})"; emptyList() } }
             categoryLoading = false
             if (category?.id != c.id) return@launch
             categoryResults = r
@@ -644,16 +796,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         map?.fit(itineraries[i].legs.flatMap { it.shape }, top = 300, bottom = 900)
     }
 
-    /** Online search, falling back to downloaded areas when offline or the server fails. */
+    /**
+     * Online search (Photon, then Nominatim), falling back to downloaded areas when the servers
+     * can't be reached. Only "Fully offline" skips the internet: the phone's own "connected"
+     * flag isn't trusted, because some phones report no internet when there is some.
+     */
     private suspend fun searchAnywhere(q: String): List<Place> {
         val near = fix?.geo ?: map?.target()
-        if (fullyOffline || !offline.online()) {
-            val r = offline.search(q, near)
-            if (r.isEmpty() && !offline.hasSearch()) message = "You're offline. Download an area in Offline areas to search without internet"
+        searchError = null
+        if (fullyOffline) {
+            val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { offline.search(q, near) }
+            if (r.isEmpty() && !offline.hasSearch()) searchError = "Fully offline is on and no area is downloaded. Turn it off to search online."
             return r
         }
-        return runCatching { Search.search(q, near) }.getOrElse {
-            offline.search(q, near).ifEmpty { message = "Search isn't available right now"; emptyList() }
+        return try {
+            Search.search(q, near)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Exception) {
+            val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { offline.search(q, near) }
+            if (r.isEmpty()) searchError = "Search isn't working right now (${shortError(e)}). Check your internet and try again."
+            r
         }
     }
 
@@ -736,8 +898,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelAreaPick() { pickingArea = false; screen = Screen.OFFLINE }
 
-    fun confirmArea() {
-        val box = map?.visibleBox() ?: pickBox ?: return
+    /** Set by the area picker so the box is measured again whenever the map stops moving. */
+    var onAreaCameraIdle: (() -> Unit)? = null
+
+    /** Search for a town or place to download around (from the area picker). */
+    fun searchForArea() { openSearch("area") }
+
+    /** The box the user framed on screen (px), measured on the map. */
+    fun updatePickBox(left: Float, top: Float, right: Float, bottom: Float) {
+        pickBox = map?.boxFromScreen(left, top, right, bottom)
+    }
+
+    fun confirmArea(customName: String = "") {
+        val box = pickBox ?: map?.visibleBox() ?: return
         val tiles = com.rosestudios.derech.data.AreaDownloader.tileCount(box)
         if (tiles > com.rosestudios.derech.data.AreaDownloader.MAX_TILES) { message = "That's too big. Zoom in a little"; return }
         val need = com.rosestudios.derech.data.AreaDownloader.estimateBytes(box) * 2 + 30_000_000
@@ -752,20 +925,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val name = runCatching { Search.reverse(center) }.getOrNull()?.let { p ->
                 p.address.split(",").map { it.trim() }.firstOrNull { it.isNotBlank() && !it.first().isDigit() } ?: p.name
             }?.takeIf { it.isNotBlank() }?.let { "Around $it" } ?: "My area ${customAreas.size + 1}"
-            areaJob = AreaJob(id, name, 0, tiles, 0)
+            val finalName = customName.trim().ifBlank { name }
+            areaJob = AreaJob(id, finalName, 0, tiles, 0)
             runCatching {
-                com.rosestudios.derech.data.AreaDownloader.download(box, name,
+                com.rosestudios.derech.data.AreaDownloader.download(box, finalName,
                     java.io.File(offline.dir, "$id-map.pmtiles"), java.io.File(offline.dir, "$id-search.db")) { p ->
                     if (p.done % 8 == 0 || p.done == p.total)
                         viewModelScope.launch { areaJob = areaJob?.copy(done = p.done, total = p.total, bytes = p.bytes) }
                 }
-                offline.addCustomArea(id, name, box)
+                offline.addCustomArea(id, finalName, box)
             }.onSuccess {
                 areaJob = null
                 customAreas = offline.customAreas()
                 styleJsonCache.clear(); map?.refreshStyle()
                 offlineUsedBytes = offline.usedBytes()
-                message = "$name is ready to use offline"
+                message = "$finalName is ready to use offline"
             }.onFailure { e ->
                 areaJob = if (e is kotlinx.coroutines.CancellationException) null
                 else areaJob?.copy(error = "Download stopped (${shortError(e)})")
@@ -806,6 +980,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun shortError(e: Throwable): String = when (e) {
         is java.net.UnknownHostException -> "no internet"
         is java.net.SocketTimeoutException -> "server too slow"
+        is java.net.ConnectException -> "can't reach the server"
+        is javax.net.ssl.SSLException -> "secure connection failed. Is the phone's date and time right?"
         else -> e.message?.substringBefore(':')?.take(40) ?: "error"
     }
 
@@ -833,7 +1009,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeDirections() {
-        screen = Screen.MAP; routes = emptyList(); showSteps = false
+        screen = Screen.MAP; routes = emptyList(); showSteps = false; directionsExpanded = false
         itineraries = emptyList(); showItinerary = false
         zoneHit = null; along = emptyList(); wind = null; map?.setZones(emptyList()); map?.setAlong(emptyList())
         pushRoutes()
@@ -848,7 +1024,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (origin != null) { message = "Navigation starts from your location"; origin = null; loadRoutes(); return }
         if (fix == null) { message = "Waiting for your location"; return }
         routes = listOf(r); activeRoute = 0
-        screen = Screen.NAVIGATING; following = true; showSteps = false
+        screen = Screen.NAVIGATING; following = true; showSteps = false; navExpanded = false; directionsExpanded = false
         navigator.voiceOn = if (travelMode == TravelMode.DRIVE) voice else walkingVoice
         navigator.start(r)
         tracker.start(fast = true)
@@ -861,7 +1037,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val it = itineraries.getOrNull(activeItinerary) ?: return
         if (origin != null) { message = "Live guidance starts from your location"; origin = null; loadRoutes(); return }
         if (fix == null) { message = "Waiting for your location"; return }
-        screen = Screen.NAVIGATING; following = true; showSteps = false; showItinerary = false
+        screen = Screen.NAVIGATING; following = true; showSteps = false; showItinerary = false; navExpanded = false; directionsExpanded = false
         navigator.voiceOn = voice || walkingVoice
         transitGuide.start(it)
         tracker.start(fast = true)
@@ -872,7 +1048,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun stopNavigation() {
         transitGuide.stop(); transitProgress = null
         navigator.stop(); progress = null
-        map?.setNavArrow(false)
+        map?.setNavArrow(false); map?.setRouteProgress(null); navExpanded = false
         screen = Screen.DIRECTIONS
         map?.resetNorth()
         pushRoutes()
@@ -903,6 +1079,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } else null
         zoneAheadM?.let { d -> if (d < 900) navigator.speak("In ${com.rosestudios.derech.data.Format.distance(d, miles)}, you enter the ${hit?.zone?.name}. Charges may apply.", "zone") }
         pushLocation()
+        // The line behind you disappears as you go, like Google
+        map?.setRouteProgress(p.snapped.takeIf { p.offRouteM < 30 })
         if (following) map?.follow(p.snapped.takeIf { p.offRouteM < 30 } ?: f.geo, p.courseDeg ?: f.bearing, travelMode == TravelMode.DRIVE, f.speedMps)
         if (p.arrived) { message = "You have arrived"; viewModelScope.launch { delay(4000); if (screen == Screen.NAVIGATING) stopNavigation() } }
         // Off route: plan again from here (at most every 15 s)
@@ -915,7 +1093,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val r = runCatching { Routing.route(f.geo, to, travelMode, miles, Routing.Avoid(avoidTolls, avoidMotorways, avoidFerries), alternates = 0,
                     vehicle = vehicle(), excludePolygons = ex) }.getOrNull()
                 r?.firstOrNull()?.let { nr ->
-                    routes = listOf(nr); navigator.start(nr); pushRoutes()
+                    routes = listOf(nr); navigator.start(nr); map?.setRouteProgress(null); pushRoutes()
                     zoneHit = Zones.firstEntry(nr.shape, zones)
                     navigator.speak("Rerouting")
                 }
@@ -970,6 +1148,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun setPauseMusicPref(v: Boolean) { pauseMusic = v; prefs.pauseMusic = v; navigator.pauseMusic = v }
     fun testVoice() { navigator.test() }
+    fun previewVoice(name: String) { navigator.preview(name) }
     fun refreshVoices() { voiceOptions = navigator.voices(); engineOptions = navigator.engines() }
 
     // ---------- emergency ----------

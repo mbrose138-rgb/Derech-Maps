@@ -8,10 +8,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
@@ -38,6 +40,11 @@ import androidx.compose.material.icons.filled.MusicOff
 import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.SettingsVoice
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -92,6 +99,19 @@ fun SettingsScreen(vm: MainViewModel, systemDark: Boolean, bottomPad: androidx.c
             item {
                 ChoiceRow(Icons.AutoMirrored.Filled.DirectionsWalk, "Start in", listOf("Walking mode", "Driving mode"), vm.mode.ordinal) {
                     vm.setAppMode(AppMode.entries[it])
+                }
+            }
+
+            item { SectionTitle("Location") }
+            item { SwitchRow(Icons.Filled.Wifi, "Wi-Fi location", "Find you faster indoors from nearby Wi-Fi when GPS is weak (BeaconDB, free and open). Only Wi-Fi network IDs are sent, never your name or account.", vm.wifiLocation) { vm.setWifiLocationPref(it) } }
+            item {
+                Row(Modifier.fillMaxWidth().clickable { vm.showGpsInfo = true }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.GpsFixed, null, tint = cs.primary, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(20.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("GPS details", style = MaterialTheme.typography.bodyLarge)
+                        Text("Also: press and hold the blue dot on the map", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
                 }
             }
 
@@ -156,16 +176,39 @@ fun SettingsScreen(vm: MainViewModel, systemDark: Boolean, bottomPad: androidx.c
 
             item { SectionTitle("About") }
             item {
+                Row(Modifier.fillMaxWidth().clickable { vm.checkForUpdate() }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.SystemUpdate, null, tint = cs.primary, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(20.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Check for updates", style = MaterialTheme.typography.bodyLarge)
+                        Text(vm.updateStatus ?: "Version ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}",
+                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                    if (vm.updateChecking) androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else if (vm.update != null) TextButton(onClick = { vm.showUpdate = true }) { Text("Update") }
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth().clickable { vm.showWhatsNew = true }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.NewReleases, null, tint = cs.primary, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(20.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("What's new", style = MaterialTheme.typography.bodyLarge)
+                        Text("See what changed in ${BuildConfig.VERSION_NAME.substringBefore('-')}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                }
+            }
+            item {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.Top) {
                     Icon(Icons.Filled.Info, null, tint = cs.primary, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(20.dp))
                     Column {
                         Text("Derech ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyLarge)
-                        Text("by RoseStudios", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                        Text("by RFKosher", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            "Map data © OpenStreetMap contributors. Map tiles: OpenFreeMap. Search: Photon by Komoot. " +
-                                "Places: Overpass API. Routes: Valhalla (FOSSGIS). Live traffic: TomTom. Hiking trails: Waymarked Trails. " +
+                            "Map data © OpenStreetMap contributors. Map tiles: OpenFreeMap. Search: Photon by Komoot and Nominatim. " +
+                                "Wi-Fi location: BeaconDB. Places: Overpass API. Routes: Valhalla (FOSSGIS). Live traffic: TomTom. Hiking trails: Waymarked Trails. " +
                                 "Public transport: Transitous (transitous.org/sources). Map engine: MapLibre.",
                             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp),
                         )
@@ -285,22 +328,58 @@ private fun VoicePicker(vm: MainViewModel) {
                 Text(label, style = MaterialTheme.typography.bodyLarge)
             }
         }
-        Row(Modifier.fillMaxWidth().clickable { vm.refreshVoices(); openVoices = !openVoices }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().clickable { vm.refreshVoices(); openVoices = true }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Tune, null, tint = cs.primary, modifier = Modifier.size(22.dp))
             Spacer(Modifier.width(20.dp))
             Column(Modifier.weight(1f)) {
                 Text("Choose a specific voice", style = MaterialTheme.typography.bodyLarge)
-                Text(vm.voiceOptions.firstOrNull { it.name == vm.voiceName }?.label ?: "Automatic (${vm.voiceGender})",
+                Text(vm.voiceOptions.firstOrNull { it.name == vm.voiceName }?.let { "${it.label} · ${it.accent}" } ?: "Automatic (${vm.voiceGender})",
                     style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
         }
-        if (openVoices) {
-            if (vm.voiceOptions.isEmpty()) Text("No voices found for your language in this engine", style = MaterialTheme.typography.bodySmall,
-                color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 70.dp, bottom = 8.dp))
-            vm.voiceOptions.take(40).forEach { v ->
-                Row(Modifier.fillMaxWidth().clickable { vm.chooseVoice(v.name) }.padding(start = 54.dp, end = 16.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(selected = v.name == vm.voiceName, onClick = { vm.chooseVoice(v.name) })
-                    Text(v.label, style = MaterialTheme.typography.bodyMedium)
+        if (openVoices) VoiceSheet(vm) { openVoices = false }
+    }
+}
+
+/** Every voice once, grouped by accent, with a play button to hear it before choosing. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun VoiceSheet(vm: MainViewModel, onClose: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val state = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onClose, sheetState = state, containerColor = cs.surface) {
+        Text("Choose a voice", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 20.dp))
+        Text("Tap ▶ to hear a voice, tap its name to use it", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp))
+        LazyColumn(Modifier.navigationBarsPadding(), contentPadding = PaddingValues(bottom = 16.dp)) {
+            item {
+                Row(Modifier.fillMaxWidth().clickable { vm.chooseVoice(""); onClose() }.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = vm.voiceName.isBlank(), onClick = { vm.chooseVoice(""); onClose() })
+                    Column {
+                        Text("Automatic", style = MaterialTheme.typography.bodyLarge)
+                        Text("Best ${vm.voiceGender} voice on this phone", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                }
+            }
+            if (vm.voiceOptions.isEmpty()) item {
+                Text("No voices found for your language in this engine", style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant, modifier = Modifier.padding(20.dp))
+            }
+            vm.voiceOptions.groupBy { it.accent }.forEach { (accent, list) ->
+                item { SectionTitle(accent.ifBlank { "Other" }) }
+                items(list.size) { i ->
+                    val v = list[i]
+                    Row(Modifier.fillMaxWidth().clickable { vm.chooseVoice(v.name) }.padding(start = 12.dp, end = 8.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = v.name == vm.voiceName, onClick = { vm.chooseVoice(v.name) })
+                        Column(Modifier.weight(1f)) {
+                            Text(v.label, style = MaterialTheme.typography.bodyLarge)
+                            val tags = listOfNotNull(if (v.natural) "Natural" else null, if (v.offline) "Works offline" else "Needs internet")
+                            Text(tags.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                        androidx.compose.material3.IconButton(onClick = { vm.previewVoice(v.name) }) {
+                            Icon(Icons.Filled.PlayArrow, "Hear ${v.label}", tint = cs.primary)
+                        }
+                    }
                 }
             }
         }

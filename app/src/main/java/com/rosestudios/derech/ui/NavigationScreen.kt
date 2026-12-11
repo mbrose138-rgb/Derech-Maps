@@ -131,10 +131,10 @@ fun BoxScope.NavigationScreen(vm: MainViewModel) {
         }
     }
 
-    // ---- bottom panel: time, distance, arrival, exit ----
-    Surface(shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 12.dp,
-        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-        Row(Modifier.navigationBarsPadding().padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    // ---- bottom panel: time, distance, arrival, exit; drag up for the turns still to come ----
+    DragSheet(expanded = vm.navExpanded, onExpandedChange = { vm.navExpanded = it }, onDismiss = null,
+        modifier = Modifier.align(Alignment.BottomCenter), peek = 0.3f, full = 0.7f) {
+        Row(Modifier.padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
                 Surface(onClick = { vm.stopNavigation() }, shape = CircleShape, color = Color.Transparent, modifier = Modifier.size(44.dp)) {
                     Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.Close, "Exit navigation", tint = MaterialTheme.colorScheme.onSurface) }
@@ -150,6 +150,26 @@ fun BoxScope.NavigationScreen(vm: MainViewModel) {
                 )
             }
             Spacer(Modifier.width(58.dp))
+        }
+        if (vm.navExpanded) {
+            val r = vm.routes.firstOrNull()
+            val nextIdx = r?.maneuvers?.indexOf(p?.next)?.takeIf { it >= 0 } ?: 0
+            ThinDivider()
+            androidx.compose.foundation.lazy.LazyColumn {
+                val left = r?.maneuvers?.drop(nextIdx).orEmpty()
+                items(left.size) { i ->
+                    val m = left[i]
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(maneuverIcon(m.type), null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.width(20.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(m.instruction, style = MaterialTheme.typography.bodyLarge)
+                            if (m.lengthM > 0) Text(Format.distance(m.lengthM, vm.miles), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -227,9 +247,9 @@ private fun BoxScope.TransitNavigation(vm: MainViewModel) {
         }
     }
 
-    Surface(shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp), color = cs.surface, shadowElevation = 12.dp,
-        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-        Row(Modifier.navigationBarsPadding().padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    DragSheet(expanded = vm.navExpanded, onExpandedChange = { vm.navExpanded = it }, onDismiss = null,
+        modifier = Modifier.align(Alignment.BottomCenter), peek = 0.3f, full = 0.75f) {
+        Row(Modifier.padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(onClick = { vm.stopNavigation() }, shape = CircleShape, color = cs.surfaceVariant, modifier = Modifier.size(44.dp)) {
                 Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.Close, "Exit", tint = cs.onSurface) }
             }
@@ -242,5 +262,7 @@ private fun BoxScope.TransitNavigation(vm: MainViewModel) {
             }
             Spacer(Modifier.width(58.dp))
         }
+        // Dragged up: the whole journey
+        if (vm.navExpanded && it != null) { ThinDivider(); ItineraryDetail(vm, it) }
     }
 }

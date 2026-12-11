@@ -15,17 +15,34 @@ android {
         applicationId = "com.rosestudios.derech"
         minSdk = 26
         targetSdk = 37
-        versionCode = 6
-        versionName = "0.4.0-stage2b"
+        // Every GitHub build gets a higher number, so the app can tell when a newer build is out
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.plus(100) ?: 7
+        versionName = "0.5.0"
         buildConfigField("String", "TOMTOM_API_KEY", "\"$tomtomKey\"")
+        // Phones only (no x86 emulators): the offline-routing library is huge for each chip type
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+    }
+
+    // One fixed signing key (from the DERECH_KEYSTORE file, set up by the build workflow) so every
+    // new APK installs over the old one. Without it, builds fall back to the throwaway debug key.
+    val keystore = System.getenv("DERECH_KEYSTORE")?.let { file(it) }?.takeIf { it.exists() }
+    signingConfigs {
+        if (keystore != null) create("derech") {
+            storeFile = keystore
+            storePassword = System.getenv("DERECH_KEY_PASSWORD") ?: "derech-release"
+            keyAlias = "derech"
+            keyPassword = System.getenv("DERECH_KEY_PASSWORD") ?: "derech-release"
+        }
     }
 
     buildTypes {
+        debug {
+            if (keystore != null) signingConfig = signingConfigs.getByName("derech")
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signed with the debug key so the CI build installs; use a real keystore for distribution.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (keystore != null) signingConfigs.getByName("derech") else signingConfigs.getByName("debug")
         }
     }
 
@@ -35,6 +52,8 @@ android {
     }
 
     packaging {
+        // Compress the native libraries inside the APK: a much smaller download for updates
+        jniLibs { useLegacyPackaging = true }
         resources { excludes += setOf("META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/*.kotlin_module") }
     }
 

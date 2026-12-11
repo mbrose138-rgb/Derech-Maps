@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Mic
@@ -72,7 +73,7 @@ fun SearchScreen(vm: MainViewModel, onVoice: () -> Unit) {
                         modifier = Modifier.weight(1f).focusRequester(focus),
                         decorationBox = { inner ->
                             if (vm.query.isEmpty()) Text(
-                                when (vm.pickingFor) { "origin" -> "Choose start"; "destination" -> "Choose destination"; "Home" -> "Set your home address"; "Work" -> "Set your work address"; else -> "Search here" },
+                                when (vm.pickingFor) { "origin" -> "Choose start"; "destination" -> "Choose destination"; "Home" -> "Set your home address"; "Work" -> "Set your work address"; "area" -> "Town or place to download"; else -> "Search here" },
                                 style = MaterialTheme.typography.bodyLarge, color = cs.onSurfaceVariant)
                             inner()
                         },
@@ -84,6 +85,17 @@ fun SearchScreen(vm: MainViewModel, onVoice: () -> Unit) {
             }
 
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                if (vm.fullyOffline) item {
+                    Surface(shape = MaterialTheme.shapes.medium, color = cs.secondaryContainer, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth()) {
+                        Row(Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.CloudOff, null, tint = cs.onSecondaryContainer, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Text("Fully offline: only downloaded areas are searched", style = MaterialTheme.typography.bodyMedium,
+                                color = cs.onSecondaryContainer, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { vm.setFullyOfflinePref(false); if (vm.query.isNotBlank()) vm.onQuery(vm.query) }) { Text("Go online") }
+                        }
+                    }
+                }
                 if (vm.query.isBlank()) {
                     if (vm.pickingFor == null) item {
                         LazyRow(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -125,8 +137,12 @@ fun SearchScreen(vm: MainViewModel, onVoice: () -> Unit) {
                     }
                     items(vm.suggestions) { p -> PlaceResultRow(vm, p, placeIcon(p)) }
                     if (!vm.searching && vm.suggestions.isEmpty() && vm.query.length > 2) item {
-                        Text("No results. Try a different spelling or a nearby town.", style = MaterialTheme.typography.bodyMedium,
-                            color = cs.onSurfaceVariant, modifier = Modifier.padding(24.dp))
+                        val err = vm.searchError
+                        Column(Modifier.padding(24.dp)) {
+                            Text(err ?: "No results. Try a different spelling or a nearby town.", style = MaterialTheme.typography.bodyMedium,
+                                color = if (err != null) cs.error else cs.onSurfaceVariant)
+                            if (err != null) TextButton(onClick = { vm.onQuery(vm.query) }) { Text("Try again") }
+                        }
                     }
                 }
             }

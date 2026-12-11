@@ -5,12 +5,18 @@ on:
     branches: ['**']
   workflow_dispatch:
 
+permissions:
+  contents: write   # to publish the APK to the "app" release for in-app updates
+
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
       # Live traffic. Add it under Settings > Secrets and variables > Actions > New repository secret.
       TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+      # Signing key (base64 of derech-release.jks). With it every build has the same signature,
+      # so new versions install over old ones without uninstalling.
+      DERECH_KEYSTORE_B64: ${{ secrets.DERECH_KEYSTORE_B64 }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -26,6 +32,18 @@ jobs:
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
+
+      - name: Signing key
+        id: key
+        run: |
+          if [ -n "$DERECH_KEYSTORE_B64" ]; then
+            echo "$DERECH_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/derech-release.jks"
+            echo "DERECH_KEYSTORE=$RUNNER_TEMP/derech-release.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::DERECH_KEYSTORE_B64 secret not set: APKs are signed with a throwaway key and will need an uninstall to update."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace
@@ -49,3 +67,20 @@ jobs:
         with:
           name: derech-release-apk
           path: app/build/outputs/apk/release/*.apk
+
+      # In-app updates: the app reads version.json from the "app" release and downloads derech.apk.
+      # Only properly signed builds from main are published, so every update installs cleanly.
+      - name: Publish update
+        if: steps.release.outcome == 'success' && steps.key.outputs.signed == 'true' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          cp "$APK" derech.apk
+          CODE=$((GITHUB_RUN_NUMBER + 100))
+          NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          MSG=$(git log -1 --pretty=%s | head -c 300)
+          python3 -c "import json,sys; json.dump({'versionCode': int(sys.argv[1]), 'versionName': sys.argv[2], 'apk': 'https://github.com/${{ github.repository }}/releases/download/app/derech.apk', 'notes': sys.argv[3]}, open('version.json','w'))" "$CODE" "$NAME" "$MSG"
+          gh release view app >/dev/null 2>&1 || gh release create app --title "Derech app (latest build)" --notes "Latest Derech APK. The app checks here for updates." --prerelease
+          gh release upload app derech.apk version.json --clobber
+          gh release edit app --title "Derech $NAME (build $CODE)" --notes-file version.json --prerelease

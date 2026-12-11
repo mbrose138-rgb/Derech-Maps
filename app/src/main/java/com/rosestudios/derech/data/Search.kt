@@ -6,23 +6,58 @@ import org.json.JSONObject
 /**
  * Place search and place details from free OpenStreetMap services:
  *  - Photon (photon.komoot.io): search-as-you-type and reverse geocoding
+ *  - Nominatim (nominatim.openstreetmap.org): backup search, category search and place details
  *  - Overpass (overpass-api.de): places by category near you, and full details for a tapped place
  */
 object Search {
     private const val PHOTON = "https://photon.komoot.io"
     private const val OVERPASS = "https://overpass-api.de/api/interpreter"
 
+    /**
+     * Place search: Photon first (fast, typo-tolerant), then Nominatim if Photon fails or finds nothing.
+     * Throws only when both servers fail, with the first real error.
+     */
     suspend fun search(query: String, near: Geo?, limit: Int = 12): List<Place> {
         if (query.isBlank()) return emptyList()
+        var firstError: Exception? = null
+        try {
+            val r = searchPhoton(query, near, limit)
+            if (r.isNotEmpty()) return r
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { firstError = e }
+        try {
+            return searchNominatim(query, near, limit)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { if (firstError == null) firstError = e }
+        throw firstError ?: java.io.IOException("No search server answered")
+    }
+
+    private suspend fun searchPhoton(query: String, near: Geo?, limit: Int): List<Place> {
         val bias = near?.let { "&lat=${it.lat}&lon=${it.lon}" } ?: ""
-        val lang = when (java.util.Locale.getDefault().language) { "de", "fr", "it" -> java.util.Locale.getDefault().language; else -> "en" }
-        val json = Net.get("$PHOTON/api/?q=${Net.enc(query)}&limit=$limit&lang=$lang$bias")
+        val lang = when (java.util.Locale.getDefault().language) { "de", "fr" -> java.util.Locale.getDefault().language; else -> "en" }
+        val json = Net.get("$PHOTON/api/?q=${Net.enc(query)}&limit=$limit&lang=$lang$bias", timeoutMs = 8000)
         return parsePhoton(json)
     }
 
+    /** Backup search server: Nominatim, nudged towards where you are. */
+    private suspend fun searchNominatim(query: String, near: Geo?, limit: Int): List<Place> {
+        nominatimTurn()
+        val box = near?.let { val d = 0.6; "&viewbox=${it.lon - d},${it.lat + d},${it.lon + d},${it.lat - d}" } ?: ""
+        val json = Net.get("$NOMINATIM/search?q=${Net.enc(query)}&format=jsonv2&limit=$limit&extratags=1&addressdetails=1$box", timeoutMs = 10000)
+        val r = parseNominatim(json, addressNames = true)
+        return if (near == null) r else r.sortedBy { it.geo.distanceTo(near) / 1000.0 }.let { byDist ->
+            // Keep Nominatim's own order for the top match (best name match), nearest for the rest
+            (listOfNotNull(r.firstOrNull()) + byDist).distinct()
+        }
+    }
+
     suspend fun reverse(geo: Geo): Place? {
-        val json = Net.get("$PHOTON/reverse?lat=${geo.lat}&lon=${geo.lon}&limit=1")
-        return parsePhoton(json).firstOrNull()
+        try {
+            val json = Net.get("$PHOTON/reverse?lat=${geo.lat}&lon=${geo.lon}&limit=1", timeoutMs = 8000)
+            parsePhoton(json).firstOrNull()?.let { return it }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { }
+        nominatimTurn()
+        val o = JSONObject(Net.get("$NOMINATIM/reverse?lat=${geo.lat}&lon=${geo.lon}&format=jsonv2&addressdetails=1", timeoutMs = 10000))
+        if (!o.has("lat")) return null
+        return parseNominatim(JSONArray().put(o).toString(), addressNames = true).firstOrNull()
     }
 
     private fun parsePhoton(json: String): List<Place> {
@@ -110,7 +145,7 @@ object Search {
         return out.filter { it.geo.distanceTo(around) <= radiusM * 1.5 }.distinctBy { "${it.name}${"%.4f".format(it.geo.lat)}" }
     }
 
-    private fun parseNominatim(json: String): List<Place> {
+    private fun parseNominatim(json: String, addressNames: Boolean = false): List<Place> {
         val arr = JSONArray(json)
         val out = ArrayList<Place>()
         for (i in 0 until arr.length()) {
@@ -122,7 +157,9 @@ object Search {
             val town = addr.optString("city").ifBlank { addr.optString("town").ifBlank { addr.optString("village").ifBlank { addr.optString("suburb") } } }
             val address = listOf(street, town, addr.optString("postcode")).filter { it.isNotBlank() }.joinToString(", ")
             // Unnamed ATMs, toilets... get their brand or operator, else the type ("ATM", "Toilets")
-            val name = o.optString("name").ifBlank { extra.optString("brand").ifBlank { extra.optString("operator").ifBlank { Format.tagLabel(type) } } }
+            // Unnamed results from a typed search (an address, a street) are named by the start of their address
+            val fallback = if (addressNames) street.ifBlank { o.optString("display_name").substringBefore(',').trim() } else ""
+            val name = o.optString("name").ifBlank { extra.optString("brand").ifBlank { extra.optString("operator").ifBlank { fallback.ifBlank { Format.tagLabel(type) } } } }
             out += Place(
                 name = if (type == "atm" && name == "Atm") "ATM" else name,
                 geo = Geo(o.optString("lat").toDoubleOrNull() ?: continue, o.optString("lon").toDoubleOrNull() ?: continue),

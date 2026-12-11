@@ -6,21 +6,44 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.os.SystemClock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-
-data class Fix(val geo: Geo, val accuracyM: Float, val speedMps: Float, val bearing: Float?, val time: Long)
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
- * Location from Android's own LocationManager (GPS + network), so the app works without
- * Google Play Services. Compass heading comes from the rotation-vector sensor.
+ * One position. [source] is where it came from: "gps", "fused" (the phone mixes GPS, Wi-Fi and
+ * mobile masts), "network" (Wi-Fi and mobile masts), "wifi" (nearby Wi-Fi looked up on BeaconDB)
+ * or "last" (the phone's last known position from before the app started).
  */
-class LocationTracker(ctx: Context) {
+data class Fix(
+    val geo: Geo, val accuracyM: Float, val speedMps: Float, val bearing: Float?, val time: Long,
+    val source: String = "gps", val altitudeM: Double? = null,
+) {
+    val ageMs: Long get() = System.currentTimeMillis() - time
+}
+
+/** Satellites the GPS chip can see right now. */
+data class Satellites(val inView: Int, val used: Int)
+
+/**
+ * Location from Android's own LocationManager (GPS, the phone's fused provider and the network
+ * provider), so the app works without Google Play Services. Where the phone has no network
+ * provider (de-Googled phones), nearby Wi-Fi networks can be looked up on BeaconDB, a free and
+ * open Wi-Fi location database. Compass heading comes from the rotation-vector sensor.
+ */
+class LocationTracker(private val ctx: Context, private val scope: CoroutineScope) {
     private val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
     private val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as SensorManager
 
@@ -28,6 +51,14 @@ class LocationTracker(ctx: Context) {
     val fix: StateFlow<Fix?> = _fix
     private val _heading = MutableStateFlow<Float?>(null)
     val heading: StateFlow<Float?> = _heading
+    private val _satellites = MutableStateFlow<Satellites?>(null)
+    val satellites: StateFlow<Satellites?> = _satellites
+
+    /** Last good GPS fix time, to tell "GPS working" from "only Wi-Fi". */
+    @Volatile var lastGpsAt = 0L; private set
+
+    /** Look up nearby Wi-Fi on BeaconDB when GPS is weak. Set from Settings. */
+    @Volatile var wifiLookup = true
 
     /** How sure the compass is, in degrees (smaller = more accurate). Null when there's no compass. */
     private val _headingAccuracy = MutableStateFlow<Float?>(null)
@@ -47,13 +78,24 @@ class LocationTracker(ctx: Context) {
 
     private var running = false
     private var fastGps = true
+    private var wifiJob: Job? = null
+    private val wifi = WifiLocator(ctx)
 
     private val listener = object : LocationListener {
-        override fun onLocationChanged(l: Location) = accept(l)
+        override fun onLocationChanged(l: Location) = accept(l, false)
         override fun onProviderEnabled(provider: String) {}
         override fun onProviderDisabled(provider: String) {}
         @Deprecated("Deprecated in Java")
         override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+    }
+
+    private val gnssCallback = object : GnssStatus.Callback() {
+        override fun onSatelliteStatusChanged(status: GnssStatus) {
+            var used = 0
+            for (i in 0 until status.satelliteCount) if (status.usedInFix(i)) used++
+            _satellites.value = Satellites(status.satelliteCount, used)
+        }
+        override fun onStopped() { _satellites.value = null }
     }
 
     private val sensorListener = object : SensorEventListener {
@@ -89,17 +131,34 @@ class LocationTracker(ctx: Context) {
         override fun onAccuracyChanged(s: Sensor?, a: Int) { sensorStatus = a }
     }
 
-    private fun accept(l: Location) {
+    private fun sourceOf(l: Location, lastKnown: Boolean): String = when {
+        lastKnown -> "last"
+        l.provider == LocationManager.GPS_PROVIDER -> "gps"
+        Build.VERSION.SDK_INT >= 31 && l.provider == LocationManager.FUSED_PROVIDER -> "fused"
+        else -> "network"
+    }
+
+    private fun accept(l: Location, lastKnown: Boolean) {
         runCatching {
             declination = android.hardware.GeomagneticField(l.latitude.toFloat(), l.longitude.toFloat(), l.altitude.toFloat(), System.currentTimeMillis()).declination
         }
-        val cur = _fix.value
-        // Prefer GPS; ignore a coarse network fix if a recent good GPS fix exists
-        if (cur != null && l.provider == LocationManager.NETWORK_PROVIDER && cur.accuracyM < 30 && System.currentTimeMillis() - cur.time < 15000) return
-        _fix.value = Fix(
+        // How old the reading really is (a last-known position can be hours old)
+        val ageMs = ((SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000L).coerceAtLeast(0L)
+        val f = Fix(
             geo = Geo(l.latitude, l.longitude), accuracyM = l.accuracy, speedMps = if (l.hasSpeed()) l.speed else 0f,
-            bearing = if (l.hasBearing() && l.speed > 1.5f) l.bearing else null, time = System.currentTimeMillis(),
+            bearing = if (l.hasBearing() && l.speed > 1.5f) l.bearing else null, time = System.currentTimeMillis() - ageMs,
+            source = sourceOf(l, lastKnown), altitudeM = if (l.hasAltitude()) l.altitude else null,
         )
+        if (f.source == "gps") lastGpsAt = System.currentTimeMillis()
+        offer(f)
+    }
+
+    /** Keep the best recent reading: a rough Wi-Fi fix doesn't replace a sharp GPS fix from a few seconds ago. */
+    private fun offer(f: Fix) {
+        val cur = _fix.value
+        if (cur != null && cur.ageMs < 12_000 && f.source != "gps" && f.accuracyM > cur.accuracyM * 1.5f && f.time >= cur.time - 1000) return
+        if (cur != null && f.time < cur.time && cur.source != "last") return
+        _fix.value = f
     }
 
     @SuppressLint("MissingPermission")
@@ -109,22 +168,95 @@ class LocationTracker(ctx: Context) {
         fastGps = fast
         val interval = if (fast) 1000L else 4000L
         runCatching {
-            lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let(::accept)
-                ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)?.let(::accept)
+            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                .mapNotNull { p -> runCatching { lm.getLastKnownLocation(p) }.getOrNull() }
+                .maxByOrNull { it.elapsedRealtimeNanos }?.let { accept(it, true) }
         }
-        runCatching { if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, interval, 0f, listener, Looper.getMainLooper()) }
-        runCatching { if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000L, 0f, listener, Looper.getMainLooper()) }
+        val providers = runCatching { lm.allProviders }.getOrDefault(emptyList())
+        runCatching { if (LocationManager.GPS_PROVIDER in providers) lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, interval, 0f, listener, Looper.getMainLooper()) }
+        // The phone's own fused provider (Android 12+): GPS mixed with Wi-Fi and masts, quick indoors
+        if (Build.VERSION.SDK_INT >= 31) runCatching {
+            if (LocationManager.FUSED_PROVIDER in providers) lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, 2000L, 0f, listener, Looper.getMainLooper())
+        }
+        runCatching { if (LocationManager.NETWORK_PROVIDER in providers) lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000L, 0f, listener, Looper.getMainLooper()) }
+        runCatching { lm.registerGnssStatusCallback(ctx.mainExecutor, gnssCallback) }
         // No compass on this phone: nothing is registered, so no heading and no cone ever appear
         compassSensor()?.let { sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_UI) }
+        startWifiLoop()
         running = true
+    }
+
+    /** While GPS is weak or missing, look up nearby Wi-Fi every 20 seconds or so. */
+    private fun startWifiLoop() {
+        wifiJob?.cancel()
+        wifiJob = scope.launch {
+            delay(3000)
+            while (isActive) {
+                val cur = _fix.value
+                val gpsWeak = cur == null || cur.ageMs > 10_000 || cur.accuracyM > 40f
+                if (wifiLookup && gpsWeak && locationOn()) {
+                    runCatching { wifi.locate() }.getOrNull()?.let { offer(it) }
+                }
+                delay(if (gpsWeak) 20_000 else 30_000)
+            }
+        }
     }
 
     private fun stopLocation() {
         runCatching { lm.removeUpdates(listener) }
+        runCatching { lm.unregisterGnssStatusCallback(gnssCallback) }
         runCatching { sm.unregisterListener(sensorListener) }
+        wifiJob?.cancel(); wifiJob = null
     }
 
-    fun stop() { stopLocation(); running = false; _heading.value = null; _headingAccuracy.value = null }
+    fun stop() { stopLocation(); running = false; _heading.value = null; _headingAccuracy.value = null; _satellites.value = null }
 
-    fun gpsEnabled(): Boolean = runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)
+    /** Location switched on in the phone's settings. */
+    fun locationOn(): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= 28) lm.isLocationEnabled
+        else lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+    }.getOrDefault(false)
+
+    fun gpsEnabled(): Boolean = locationOn()
+
+    /** The phone has its own Wi-Fi / mast location service (not the case on many de-Googled phones). */
+    fun hasNetworkProvider(): Boolean = runCatching {
+        val all = lm.allProviders
+        LocationManager.NETWORK_PROVIDER in all && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+    }.getOrDefault(false)
+}
+
+/**
+ * Finds the phone's position from the Wi-Fi networks around it, using BeaconDB
+ * (beacondb.net, a free and open replacement for Mozilla Location Service). Only the
+ * networks' hardware addresses and signal strengths are sent; networks whose name ends
+ * in "_nomap" (the owner's opt-out) are never sent.
+ */
+class WifiLocator(ctx: Context) {
+    private val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+    private var lastScanAsk = 0L
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    suspend fun locate(): Fix? {
+        val w = wm ?: return null
+        if (!w.isWifiEnabled && !(Build.VERSION.SDK_INT >= 18 && w.isScanAlwaysAvailable)) return null
+        // Ask for a fresh scan now and then (Android limits apps to a few scans a minute)
+        if (System.currentTimeMillis() - lastScanAsk > 30_000) { lastScanAsk = System.currentTimeMillis(); runCatching { w.startScan() } }
+        val nowMs = SystemClock.elapsedRealtime()
+        val aps = runCatching { w.scanResults }.getOrNull().orEmpty()
+            .filter { (nowMs - it.timestamp / 1000) < 120_000 }
+            .filter { r -> val ssid = if (Build.VERSION.SDK_INT >= 33) r.wifiSsid?.toString().orEmpty() else r.SSID.orEmpty()
+                !ssid.trim('"').endsWith("_nomap") && r.BSSID != null && r.BSSID != "00:00:00:00:00:00" }
+            .sortedByDescending { it.level }.take(20)
+        if (aps.size < 2) return null
+        val body = org.json.JSONObject().put("considerIp", false).put("wifiAccessPoints", org.json.JSONArray().also { arr ->
+            aps.forEach { r -> arr.put(org.json.JSONObject().put("macAddress", r.BSSID).put("signalStrength", r.level).put("frequency", r.frequency)) }
+        })
+        val text = Net.post("https://api.beacondb.net/v1/geolocate", body.toString(), "application/json", timeoutMs = 8000)
+        val o = org.json.JSONObject(text)
+        val loc = o.optJSONObject("location") ?: return null
+        val acc = o.optDouble("accuracy", 100.0).toFloat()
+        return Fix(Geo(loc.getDouble("lat"), loc.getDouble("lng")), acc, 0f, null, System.currentTimeMillis(), source = "wifi")
+    }
 }
