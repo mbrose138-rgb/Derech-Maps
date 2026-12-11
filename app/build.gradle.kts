@@ -25,13 +25,14 @@ android {
 
     // One fixed signing key (from the DERECH_KEYSTORE file, set up by the build workflow) so every
     // new APK installs over the old one. Without it, builds fall back to the throwaway debug key.
-    val keystore = System.getenv("DERECH_KEYSTORE")?.let { file(it) }?.takeIf { it.exists() }
+    val keyPassword = System.getenv("DERECH_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+    val keystore = System.getenv("DERECH_KEYSTORE")?.let { file(it) }?.takeIf { it.exists() && keyPassword != null }
     signingConfigs {
         if (keystore != null) create("derech") {
             storeFile = keystore
-            storePassword = System.getenv("DERECH_KEY_PASSWORD") ?: "derech-release"
+            storePassword = keyPassword
             keyAlias = "derech"
-            keyPassword = System.getenv("DERECH_KEY_PASSWORD") ?: "derech-release"
+            this.keyPassword = keyPassword
         }
     }
 

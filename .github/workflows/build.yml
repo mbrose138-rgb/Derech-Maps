@@ -17,6 +17,8 @@ jobs:
       # Signing key (base64 of derech-release.jks). With it every build has the same signature,
       # so new versions install over old ones without uninstalling.
       DERECH_KEYSTORE_B64: ${{ secrets.DERECH_KEYSTORE_B64 }}
+      # Its password: the repository secret SIGNINGKEY.
+      DERECH_KEY_PASSWORD: ${{ secrets.SIGNINGKEY }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -36,12 +38,12 @@ jobs:
       - name: Signing key
         id: key
         run: |
-          if [ -n "$DERECH_KEYSTORE_B64" ]; then
+          if [ -n "$DERECH_KEYSTORE_B64" ] && [ -n "$DERECH_KEY_PASSWORD" ]; then
             echo "$DERECH_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/derech-release.jks"
             echo "DERECH_KEYSTORE=$RUNNER_TEMP/derech-release.jks" >> "$GITHUB_ENV"
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::DERECH_KEYSTORE_B64 secret not set: APKs are signed with a throwaway key and will need an uninstall to update."
+            echo "::warning::DERECH_KEYSTORE_B64 or SIGNINGKEY secret not set: APKs are signed with a throwaway key and will need an uninstall to update."
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
