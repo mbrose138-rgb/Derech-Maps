@@ -16,7 +16,7 @@ jobs:
       TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
       # Signing key (base64 of derech-release.jks). With it every build has the same signature,
       # so new versions install over old ones without uninstalling.
-      DERECH_KEYSTORE_B64: ${{ secrets.DERECH_KEYSTORE_B64 }}
+      DERECH_KEYSTORE_B64: ${{ secrets.DERECH_KEYSTORE_B64 || secrets.DERECH_KEYSTORE_63 }}
       # Its password: the repository secret SIGNINGKEY.
       DERECH_KEY_PASSWORD: ${{ secrets.SIGNINGKEY }}
     steps:
