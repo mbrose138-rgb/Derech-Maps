@@ -22,6 +22,8 @@ data class NavProgress(
     val snapped: Geo,
     val courseDeg: Float?,
     val arrived: Boolean,
+    /** False when the fix was too rough to move you along the route. */
+    val trusted: Boolean = true,
 )
 
 /** A voice offered by the phone's speech engines. */
@@ -44,8 +46,7 @@ class Navigator(private val ctx: Context) {
     var onVoicesReady: () -> Unit = {}
 
     private var route: Route? = null
-    private var cumulative = DoubleArray(0)
-    private var lastIndex = 0
+    private var matcher: RouteMatcher? = null
     private val spoken = HashSet<String>()
 
     private val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
@@ -200,9 +201,8 @@ class Navigator(private val ctx: Context) {
     }
 
     fun start(r: Route) {
-        route = r; lastIndex = 0; spoken.clear()
-        cumulative = DoubleArray(r.shape.size)
-        for (i in 1 until r.shape.size) cumulative[i] = cumulative[i - 1] + r.shape[i - 1].distanceTo(r.shape[i])
+        route = r; spoken.clear()
+        matcher = RouteMatcher(r.shape)
         r.maneuvers.firstOrNull()?.let { speak(it.verbalPre, "m0") }
     }
 
@@ -220,52 +220,28 @@ class Navigator(private val ctx: Context) {
     /** Called on every location fix. */
     fun update(fix: Fix, miles: Boolean): NavProgress? {
         val r = route ?: return null
+        val m = matcher ?: return null
         if (r.shape.size < 2) return null
-        // Search for the nearest segment a little behind and well ahead of the last one (keeps it stable)
-        var bestI = lastIndex; var bestD = Double.MAX_VALUE; var bestP = r.shape[lastIndex]
-        val from = max(0, lastIndex - 5); val to = minOf(r.shape.size - 2, lastIndex + 300)
-        for (i in from..to) {
-            val (p, d) = project(fix.geo, r.shape[i], r.shape[i + 1])
-            if (d < bestD) { bestD = d; bestI = i; bestP = p }
-        }
-        if (bestD > 80) { // lost: search the whole route
-            for (i in 0 until r.shape.size - 1) {
-                val (p, d) = project(fix.geo, r.shape[i], r.shape[i + 1])
-                if (d < bestD) { bestD = d; bestI = i; bestP = p }
-            }
-        }
-        lastIndex = bestI
-        val along = cumulative[bestI] + r.shape[bestI].distanceTo(bestP)
-        val total = cumulative.last()
-        val remaining = (total - along).coerceAtLeast(0.0)
+        val hit = m.update(fix.geo, fix.accuracyM)
+        val bestI = hit.index
+        val remaining = hit.remainingM
         val nextIdx = r.maneuvers.indexOfFirst { it.beginShapeIndex > bestI }
         val next = r.maneuvers.getOrNull(nextIdx)
         val after = r.maneuvers.getOrNull(nextIdx + 1)
-        val toNext = if (next != null) (cumulative[next.beginShapeIndex.coerceAtMost(cumulative.size - 1)] - along).coerceAtLeast(0.0) else remaining
-        val speedFactor = if (total > 0) r.timeS / total else 0.1
-        val arrived = remaining < 25
+        val toNext = if (next != null) (m.cumulative[next.beginShapeIndex.coerceIn(0, m.cumulative.size - 1)] - hit.alongM).coerceAtLeast(0.0) else remaining
+        val speedFactor = if (m.total > 0) r.timeS / m.total else 0.1
 
-        // Voice: early warning, then at the turn
-        if (next != null) {
+        // Voice: early warning, then at the turn (only from good fixes, so a bad reading never says the wrong turn)
+        if (next != null && hit.trusted) {
             val driving = fix.speedMps > 6
             val early = if (driving) 800.0 else 120.0
             if (toNext in (early * 0.6)..early) speak("In ${Format.distance(toNext, miles)}, ${next.verbalPre.replaceFirstChar { it.lowercase() }}", "e$nextIdx")
             if (toNext < (if (driving) 90.0 else 25.0)) speak(next.verbalPre, "n$nextIdx")
         }
-        if (arrived) speak("You have arrived", "arrived")
+        if (hit.arrived) speak("You have arrived", "arrived")
 
         val course = r.shape[bestI].bearingTo(r.shape[bestI + 1]).toFloat()
-        return NavProgress(next, after, toNext, remaining, remaining * speedFactor, bestD, bestP, course, arrived)
+        return NavProgress(next, after, toNext, remaining, remaining * speedFactor, hit.offRouteM, hit.snapped, course, hit.arrived, hit.trusted)
     }
 
-    /** Nearest point to [p] on segment a-b, and its distance in metres. */
-    private fun project(p: Geo, a: Geo, b: Geo): Pair<Geo, Double> {
-        val k = cos(Math.toRadians(p.lat))
-        val ax = a.lon * k; val ay = a.lat; val bx = b.lon * k; val by = b.lat; val px = p.lon * k; val py = p.lat
-        val dx = bx - ax; val dy = by - ay
-        val len2 = dx * dx + dy * dy
-        val t = if (len2 == 0.0) 0.0 else (((px - ax) * dx + (py - ay) * dy) / len2).coerceIn(0.0, 1.0)
-        val q = Geo(ay + t * dy, (ax + t * dx) / k)
-        return q to p.distanceTo(q)
-    }
 }

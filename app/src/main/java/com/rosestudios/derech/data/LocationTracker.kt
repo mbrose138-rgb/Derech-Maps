@@ -142,8 +142,16 @@ class LocationTracker(private val ctx: Context, private val scope: CoroutineScop
         runCatching {
             declination = android.hardware.GeomagneticField(l.latitude.toFloat(), l.longitude.toFloat(), l.altitude.toFloat(), System.currentTimeMillis()).declination
         }
-        // How old the reading really is (a last-known position can be hours old)
-        val ageMs = ((SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000L).coerceAtLeast(0L)
+        // How old the reading is. A last-known position can be hours old; a live one is fresh.
+        // Some phones (several MediaTek ones) stamp GPS fixes with a wrong clock, which made live
+        // GPS look hours old and get ignored, so a live fix is never treated as older than 3 s.
+        val byElapsed = (SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000L
+        val byWall = System.currentTimeMillis() - l.time
+        val ageMs = if (lastKnown) {
+            listOf(byElapsed, byWall).filter { it >= 0 }.minOrNull() ?: 0L
+        } else {
+            (listOf(byElapsed, byWall).filter { it >= 0 }.minOrNull() ?: 0L).coerceAtMost(3000L)
+        }
         val f = Fix(
             geo = Geo(l.latitude, l.longitude), accuracyM = l.accuracy, speedMps = if (l.hasSpeed()) l.speed else 0f,
             bearing = if (l.hasBearing() && l.speed > 1.5f) l.bearing else null, time = System.currentTimeMillis() - ageMs,
@@ -153,13 +161,25 @@ class LocationTracker(private val ctx: Context, private val scope: CoroutineScop
         offer(f)
     }
 
-    /** Keep the best recent reading: a rough Wi-Fi fix doesn't replace a sharp GPS fix from a few seconds ago. */
+    /**
+     * Keep the best recent reading: a rough Wi-Fi or network fix doesn't replace a sharp GPS fix from
+     * a few seconds ago, and an old "last known" position never replaces a live one. GPS always wins.
+     */
     private fun offer(f: Fix) {
         val cur = _fix.value
-        if (cur != null && cur.ageMs < 12_000 && f.source != "gps" && f.accuracyM > cur.accuracyM * 1.5f && f.time >= cur.time - 1000) return
-        if (cur != null && f.time < cur.time && cur.source != "last") return
+        if (cur != null && f.source != "gps") {
+            val curFresh = cur.source != "last" && cur.ageMs < 10_000
+            if (curFresh && cur.source == "gps" && f.accuracyM > cur.accuracyM) return
+            if (curFresh && f.accuracyM > cur.accuracyM * 1.5f) return
+            if (f.source == "last" && cur.source != "last") return
+        }
         _fix.value = f
     }
+
+    /** Only "approximate location" was allowed: no GPS, just a rough area (Android's Precise switch is off). */
+    fun approximateOnly(): Boolean =
+        androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
     @SuppressLint("MissingPermission")
     fun start(fast: Boolean = true) {

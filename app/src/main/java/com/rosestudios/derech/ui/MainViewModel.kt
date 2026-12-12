@@ -407,7 +407,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Only pass a heading while the compass is really sending readings (none on phones without one)
         val h = if (tracker.headingFresh()) heading else null
         // Navigating and on the route: the arrow sits on the line and slides along it
-        val at = if (screen == Screen.NAVIGATING && p != null && p.offRouteM < 30) p.snapped else f?.geo
+        val at = if (screen == Screen.NAVIGATING && p != null && onRoute) p.snapped else f?.geo
         map?.setMyLocation(at, f?.accuracyM ?: 0f, h, course, tracker.headingAccuracy.value, stale = locationStale)
     }
 
@@ -1179,6 +1179,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (origin != null) { message = "Navigation starts from your location"; origin = null; loadRoutes(); return }
         if (fix == null) { message = "Waiting for your location"; return }
         routes = listOf(r); activeRoute = 0
+        com.rosestudios.derech.nav.NavService.start(getApplication(), destination?.name.orEmpty()); onRoute = true
         screen = Screen.NAVIGATING; following = true; showSteps = false; navExpanded = false; directionsExpanded = false
         navigator.voiceOn = if (travelMode == TravelMode.DRIVE) voice else walkingVoice
         navigator.start(r)
@@ -1192,6 +1193,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val it = itineraries.getOrNull(activeItinerary) ?: return
         if (origin != null) { message = "Live guidance starts from your location"; origin = null; loadRoutes(); return }
         if (fix == null) { message = "Waiting for your location"; return }
+        com.rosestudios.derech.nav.NavService.start(getApplication(), destination?.name.orEmpty()); onRoute = true
         screen = Screen.NAVIGATING; following = true; showSteps = false; showItinerary = false; navExpanded = false; directionsExpanded = false
         navigator.voiceOn = voice || walkingVoice
         transitGuide.start(it)
@@ -1201,6 +1203,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stopNavigation() {
+        com.rosestudios.derech.nav.NavService.stop(getApplication())
         transitGuide.stop(); transitProgress = null
         navigator.stop(); progress = null
         map?.setNavArrow(false); map?.setRouteProgress(null); navExpanded = false
@@ -1215,6 +1218,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun recentre() { following = true; fix?.let { navStep(it) } }
 
+    /** Navigating and close enough to the route to draw you on it. */
+    private var onRoute = true
+
     private fun navStep(f: Fix) {
         if (travelMode == TravelMode.TRANSIT) {
             val tp = transitGuide.update(f, miles) ?: return
@@ -1225,6 +1231,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val p = navigator.update(f, miles) ?: return
         progress = p
+        // On or off the line, with a margin so the arrow doesn't flick between the road and the raw GPS
+        onRoute = if (onRoute) p.offRouteM < 45 else p.offRouteM < 25
         val hit = zoneHit
         val r0 = routes.firstOrNull()
         zoneAheadM = if (hit != null && r0 != null && travelMode == TravelMode.DRIVE && zoneWarnings) {
@@ -1234,12 +1242,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         zoneAheadM?.let { d -> if (d < 900) navigator.speak("In ${com.rosestudios.derech.data.Format.distance(d, miles)}, you enter the ${hit?.zone?.name}. Charges may apply.", "zone") }
         pushLocation()
         // The line behind you disappears as you go, like Google
-        map?.setRouteProgress(p.snapped.takeIf { p.offRouteM < 30 })
-        if (following) map?.follow(p.snapped.takeIf { p.offRouteM < 30 } ?: f.geo, p.courseDeg ?: f.bearing, travelMode == TravelMode.DRIVE, f.speedMps)
+        if (onRoute) map?.setRouteProgress(p.snapped)
+        if (following) map?.follow(if (onRoute) p.snapped else f.geo, if (onRoute) p.courseDeg else f.bearing ?: p.courseDeg, travelMode == TravelMode.DRIVE, f.speedMps)
         if (p.arrived) { message = "You have arrived"; viewModelScope.launch { delay(4000); if (screen == Screen.NAVIGATING) stopNavigation() } }
         // Off route: plan again from here (at most every 15 s)
         val limit = if (travelMode == TravelMode.DRIVE) 60.0 else 40.0
-        if (p.offRouteM > limit && System.currentTimeMillis() - lastReroute > 15000) {
+        // Only from a good fix: a rough reading far from the road isn't you leaving the route
+        if (p.trusted && f.accuracyM <= 40f && p.offRouteM > limit && System.currentTimeMillis() - lastReroute > 15000) {
             lastReroute = System.currentTimeMillis()
             val to = destination?.geo ?: return
             viewModelScope.launch {
@@ -1357,7 +1366,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
-        departuresJob?.cancel(); navigator.shutdown(); tracker.stop()
+        com.rosestudios.derech.nav.NavService.stop(getApplication()); departuresJob?.cancel(); navigator.shutdown(); tracker.stop()
         super.onCleared()
     }
 }

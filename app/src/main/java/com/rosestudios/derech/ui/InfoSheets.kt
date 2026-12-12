@@ -145,6 +145,11 @@ fun GpsInfoSheet(vm: MainViewModel) {
                 if (h == null || !vm.tracker.hasCompass) (if (vm.tracker.hasCompass) "Compass not ready" else "No compass on this phone")
                 else "${h.toInt()}° ${com.rosestudios.derech.data.Weather.compass(h.toDouble())}",
                 if (vm.tracker.hasCompass) "Facing · if the beam is wide, move the phone in a figure 8" else null)
+            if (vm.tracker.approximateOnly()) Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp), color = cs.errorContainer,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()) {
+                Text("Derech only has your approximate location, so GPS is off for it. Fix: Settings › Apps › Derech › Permissions › Location › turn on \"Use precise location\".",
+                    style = MaterialTheme.typography.bodyMedium, color = cs.onErrorContainer, modifier = Modifier.padding(12.dp))
+            }
             if (!vm.tracker.hasNetworkProvider())
                 Text(
                     if (vm.wifiLocation) "This phone has no built-in Wi-Fi location, so Derech looks up nearby Wi-Fi on BeaconDB when GPS is weak."
@@ -174,6 +179,7 @@ val whatsNew = listOf(
     Change(Icons.Filled.GpsFixed, "Google-style routes", "Thicker blue route lines with a dark edge, time bubbles on each route, and the line behind you disappears as you go."),
     Change(Icons.Filled.Speed, "Smooth navigation", "The arrow glides along the road between GPS updates."),
     Change(Icons.Filled.Search, "Search fixed", "If one search server is down, another is used. Real errors are shown instead of nothing."),
+    Change(Icons.Filled.MyLocation, "Location and navigation fixes", "GPS is no longer ignored on phones that time-stamp it oddly, a bad GPS reading can't throw the arrow to the end of the route or end the trip early, and navigation keeps going with the screen off."),
     Change(Icons.Filled.Public, "World map with no signal", "A 40 MB map of the whole world: every country, its cities and main roads. Offered when you start Derech, or in Offline areas."),
     Change(Icons.Filled.Download, "Smarter area downloads", "Areas you already have show greyed out when you pick a new one, your blue dot starts in the middle of the box, and areas in the same region share their directions, so nothing downloads twice."),
     Change(Icons.Filled.Explore, "3D button", "Tilt the map with the 3D button, and it goes flat again when you leave directions."),

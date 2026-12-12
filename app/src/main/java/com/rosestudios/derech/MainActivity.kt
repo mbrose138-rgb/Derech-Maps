@@ -20,9 +20,20 @@ class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
 
     private val askLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
-        vm.onPermission(r.values.any { it })
-        if (r.values.none { it }) vm.message = "Without location the map can't show where you are"
+        val fine = r[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        val coarse = r[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        vm.onPermission(fine || coarse || hasLocation())
+        when {
+            !fine && !coarse && !hasLocation() -> vm.message = "Without location the map can't show where you are"
+            !fine && vm.tracker.approximateOnly() -> vm.message = "Derech only has your approximate location. Turn on Precise location for GPS"
+        }
     }
+
+    /** Location (precise), plus notifications on Android 13+ so navigation can keep running with the screen off. */
+    private fun permissionsToAsk(): Array<String> = buildList {
+        add(Manifest.permission.ACCESS_FINE_LOCATION); add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (android.os.Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+    }.toTypedArray()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,7 +42,8 @@ class MainActivity : ComponentActivity() {
             DerechTheme(vm.themeMode, vm.dynamicColor) { DerechRoot(vm) }
         }
         if (hasLocation()) vm.onPermission(true)
-        else askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        // No location yet, or only approximate (no GPS): ask, which offers "Precise" on Android 12+
+        if (!hasLocation() || vm.tracker.approximateOnly()) askLocation.launch(permissionsToAsk())
         handleIntent(intent)
     }
 
