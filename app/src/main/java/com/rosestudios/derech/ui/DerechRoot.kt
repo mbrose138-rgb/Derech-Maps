@@ -126,6 +126,7 @@ fun DerechRoot(vm: MainViewModel) {
         if (vm.showGpsInfo) GpsInfoSheet(vm)
         if (vm.showWhatsNew) WhatsNewSheet(vm)
         if (vm.showUpdate) UpdateDialog(vm)
+        if (vm.showSetup && !vm.showWhatsNew && !vm.showUpdate) SetupSheet(vm)
         MessageBar(vm.message, if (vm.screen == Screen.NAVIGATING) 96.dp else bottomH)
     }
 }

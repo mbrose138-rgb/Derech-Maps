@@ -1,0 +1,30 @@
+name: Build world map
+
+# The world base map for Derech: every OpenFreeMap tile to zoom 6 (about 40 MB), so the whole
+# world and every country show with no signal. Rebuilt weekly.
+on:
+  schedule:
+    - cron: '43 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  world:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build
+        run: |
+          pip install pmtiles mapbox-vector-tile
+          python3 packs/build_world.py world-base.pmtiles 6
+      - name: Publish
+        run: |
+          gh release view base >/dev/null 2>&1 || gh release create base --title "Derech world map" --notes "World base map (zoom 0 to 6) downloaded by the app. Rebuilt every week." --prerelease
+          gh release upload base world-base.pmtiles --clobber

@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,6 +77,12 @@ fun BoxScope.AreaPicker(vm: MainViewModel) {
         if (box == null && screen.width > 0) with(density) {
             box = Rect(28.dp.toPx(), 170.dp.toPx() + 24.dp.toPx(), screen.width - 28.dp.toPx(), screen.height - 300.dp.toPx())
         }
+    }
+    // Once: your blue dot in the middle of the box
+    var centred by remember { mutableStateOf(false) }
+    LaunchedEffect(box) {
+        val b = box
+        if (!centred && b != null) { centred = true; vm.centreAreaPicker(b.top.roundToInt(), (screen.height - b.bottom).roundToInt()) }
     }
     // Measure the box on the map whenever it changes or the map stops moving
     LaunchedEffect(box) { box?.let { vm.updatePickBox(it.left, it.top, it.right, it.bottom) } }
@@ -144,6 +152,17 @@ fun BoxScope.AreaPicker(vm: MainViewModel) {
             val tooBig = tiles > AreaDownloader.MAX_TILES
             Text("Download this area?", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(2.dp))
+            // Already on the phone?
+            val inside = pb?.let { b -> vm.downloadedBoxes.firstOrNull { (_, d) -> b[0] >= d[0] && b[1] >= d[1] && b[2] <= d[2] && b[3] <= d[3] } }
+            val overlaps = pb != null && inside == null && vm.downloadedBoxes.any { (_, d) -> pb[0] < d[2] && d[0] < pb[2] && pb[1] < d[3] && d[1] < pb[3] }
+            if (inside != null || overlaps) Surface(shape = RoundedCornerShape(10.dp), color = cs.surfaceContainerHighest, modifier = Modifier.padding(vertical = 6.dp)) {
+                Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.CheckCircle, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (inside != null) "Already downloaded in ${inside.first}" else "The grey part is already downloaded",
+                        style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                }
+            }
             Text(
                 when {
                     pb == null -> "Move the map a little to measure the area"

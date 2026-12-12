@@ -100,6 +100,10 @@ class Prefs(ctx: Context) {
     var keepScreenOn: Boolean
         get() = sp.getBoolean("screenOn", true)
         set(v) = sp.edit().putBoolean("screenOn", v).apply()
+    /** The "get ready for no signal" offer has been shown. */
+    var setupOffered: Boolean
+        get() = sp.getBoolean("setupOffered", false)
+        set(v) = sp.edit().putBoolean("setupOffered", v).apply()
     /** Look up nearby Wi-Fi on BeaconDB to help when GPS is weak. */
     var wifiLocation: Boolean
         get() = sp.getBoolean("wifiLocation", true)

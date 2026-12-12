@@ -115,6 +115,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Download progress 0..1 while the engine downloads, else null. */
     var engineProgress by mutableStateOf<Float?>(null); private set
 
+    // World base map (zoom 0-6, about 40 MB)
+    var worldInstalled by mutableStateOf(offline.worldInstalled()); private set
+    var worldProgress by mutableStateOf<Float?>(null); private set
+    /** First-start offer: offline directions and the world map. */
+    var showSetup by mutableStateOf(!prefs.setupOffered)
+
+    fun downloadWorld() {
+        if (fullyOffline) { message = "Turn off Fully offline to download"; return }
+        viewModelScope.launch {
+            val m = manifest ?: offline.cachedManifest() ?: runCatching { offline.fetchManifest() }.getOrNull()?.also { manifest = it }
+            offline.downloadWorld(m); refreshWorld()
+        }
+    }
+
+    fun removeWorld() { offline.deleteWorld(); styleJsonCache.remove("world"); refreshWorld(); message = "World map removed" }
+
+    private fun refreshWorld() {
+        val st = offline.worldState()
+        val was = worldInstalled
+        worldInstalled = offline.worldInstalled()
+        worldProgress = if (st.downloading) (if (st.total > 0) st.bytes.toFloat() / st.total else 0f) else null
+        if (st.failed) message = "World map download failed. Try again"
+        if (!was && worldInstalled) { message = "World map is ready"; styleJsonCache.remove("world"); map?.refreshStyle() }
+    }
+
+    /** From the first-start sheet. */
+    fun finishSetup(directions: Boolean, world: Boolean) {
+        prefs.setupOffered = true; showSetup = false
+        if (directions && !engine.installed) downloadEngine()
+        if (world && !offline.worldInstalled()) downloadWorld()
+        if (directions || world) message = "Downloading in the background. You can keep using Derech"
+    }
+
     // "Download any area"
     data class AreaJob(val id: String, val name: String, val done: Int, val total: Int, val bytes: Long, val error: String? = null, val routes: Boolean = false)
     var customAreas by mutableStateOf(offline.customAreas()); private set
@@ -139,6 +172,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var fix by mutableStateOf<Fix?>(null); private set
     var heading by mutableStateOf<Float?>(null); private set
     var mapBearing by mutableStateOf(0.0); private set
+    /** How tilted the map is (0 = flat): drives the 3D / 2D button. */
+    var mapTilt by mutableStateOf(0.0); private set
     var mapReady by mutableStateOf(false); private set
     var hasLocationPermission by mutableStateOf(false)
     var showLayers by mutableStateOf(false)
@@ -247,6 +282,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             while (true) {
                 delay(2000)
                 locationOn = tracker.locationOn()
+                // Keep background downloads' progress up to date anywhere in the app
+                if (engineProgress != null || worldProgress != null) { refreshEngine(); refreshWorld() }
                 val stale = isStale(fix)
                 if (stale != locationStale) { locationStale = stale; pushLocation() }
             }
@@ -284,6 +321,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             selected?.let { c.moveTo(it.geo, 16.0, animate = false) }
         }
         c.onCameraMoved = { b, _, _ -> mapBearing = b }
+        c.onTiltChanged = { mapTilt = it }
         c.styleProvider = { styleChoice() }
         c.onCameraIdle = { c.refreshStyle(); if (pickingArea) onAreaCameraIdle?.invoke() }
         c.onMapClick = { onMapTap() }
@@ -338,6 +376,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun resetNorth() = map?.resetNorth()
+    /** 3D / 2D button. */
+    fun toggleTilt() { map?.setTilted(mapTilt < 10) }
 
     // ---------- location ----------
 
@@ -501,7 +541,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             showGpsInfo -> showGpsInfo = false
             showWhatsNew -> showWhatsNew = false
             showUpdate -> showUpdate = false
-            pickingArea -> { pickingArea = false; screen = Screen.OFFLINE }
+            pickingArea -> cancelAreaPick()
             showLayers -> showLayers = false
             stepsExpanded && showSteps -> stepsExpanded = false
             showSteps -> showSteps = false
@@ -848,7 +888,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun styleChoice(): Pair<String, String?> {
         val g = map?.target() ?: fix?.geo ?: mapStartGeo()
         val wantOffline = fullyOffline || useDownloaded || !offline.online()
-        val r = if (wantOffline) offline.mapRegionAt(g) else null
+        // No signal and no downloaded area here: the world map, if it's on the phone
+        val r = if (wantOffline) offline.mapRegionAt(g) ?: offline.worldRegion.takeIf { !offline.online() || fullyOffline }?.takeIf { offline.worldInstalled() } else null
         if (r != null) {
             val json = styleJsonCache.getOrPut(r.id) { offline.offlineStyleJson(r) }
             if (json != null) return "offline:${r.id}" to json
@@ -889,7 +930,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         offlineUsedBytes = offline.usedBytes() + engine.sizeBytes
-        refreshEngine()
+        refreshEngine(); refreshWorld()
         // A map just finished: switch the map to it if we're inside that area
         val finished = packStates.any { (f, st) -> st.installed && before[f]?.installed == false }
         if (finished) { styleJsonCache.clear(); map?.refreshStyle() }
@@ -920,9 +961,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         screen = Screen.MAP
         selected = null
         pickBox = map?.visibleBox()
+        downloadedBoxes = downloadedAreaBoxes()
+        map?.setDownloadedAreas(downloadedBoxes)
     }
 
-    fun cancelAreaPick() { pickingArea = false; screen = Screen.OFFLINE }
+    /** Areas already on the phone (their map), shown greyed out in the area picker. */
+    var downloadedBoxes by mutableStateOf<List<Pair<String, DoubleArray>>>(emptyList()); private set
+
+    private fun downloadedAreaBoxes(): List<Pair<String, DoubleArray>> =
+        offline.allRegions().filter { r -> r.parts.any { it.part == "map" && offline.partState(it).installed } }.map { it.name to it.bbox }
+
+    /** Put your blue dot in the middle of the picker's box (between the search bar and the bottom card). */
+    fun centreAreaPicker(topPx: Int, bottomPx: Int) {
+        map?.setInsets(topPx, bottomPx)
+        insetTop = -1; insetBottom = -1 // so the normal map's insets are applied again afterwards
+        map?.flatten()
+        fix?.let { map?.moveTo(it.geo, 12.5) }
+    }
+
+    fun cancelAreaPick() { pickingArea = false; map?.setDownloadedAreas(emptyList()); screen = Screen.OFFLINE }
 
     /** Set by the area picker so the box is measured again whenever the map stops moving. */
     var onAreaCameraIdle: (() -> Unit)? = null
@@ -942,6 +999,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val need = com.rosestudios.derech.data.AreaDownloader.estimateBytes(box) * 2 + 30_000_000
         if (offline.freeBytes() < need) { message = "Not enough space on the phone"; return }
         pickingArea = false
+        map?.setDownloadedAreas(emptyList())
         screen = Screen.OFFLINE
         val m = manifest ?: offline.cachedManifest()
         if (!offline.styleInstalled() && m != null && packStates[m.styleFile]?.downloading != true) offline.download(m.styleFile, "Derech map style")
@@ -994,19 +1052,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             message = "$name: map ready. Offline directions aren't ready on the server yet (${shortError(e)})"; return
         }
-        if (plan.tiles.isEmpty()) return
-        if (offline.freeBytes() < plan.bytes + 50_000_000) { message = "$name: map ready. Not enough space for offline directions"; return }
+        // Areas in the same region share one routes file: only fetch tiles it doesn't have yet
+        val shared = offline.sharedRoutesFile(region.id)
+        val todo = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.rosestudios.derech.data.AreaRoutes.missing(plan, shared) }
+        if (todo.tiles.isEmpty()) {
+            offline.setAreaRoutes(id, region.id)
+            message = "$name: directions were already downloaded with another area"
+            return
+        }
+        if (offline.freeBytes() < todo.bytes + 50_000_000) { message = "$name: map ready. Not enough space for offline directions"; return }
         areaJob = areaJob?.copy(done = 0, total = 100, bytes = 0, routes = true)
+        com.rosestudios.derech.data.OfflineRouter.close() // the routes file is about to change
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            com.rosestudios.derech.data.AreaRoutes.download(plan, java.io.File(offline.dir, "$id-routing.tar")) { done, total ->
+            com.rosestudios.derech.data.AreaRoutes.download(plan, shared) { done, total ->
                 viewModelScope.launch { areaJob = areaJob?.copy(done = (done * 100 / total.coerceAtLeast(1)).toInt(), total = 100, bytes = done, routes = true) }
             }
         }
+        offline.setAreaRoutes(id, region.id)
     }
 
     fun cancelAreaJob() { areaWork?.cancel(); areaWork = null; areaJob = null }
 
-    fun deleteCustomArea(r: PackRegion) {
+    fun deleteCustomArea(r: PackRegion) = viewModelScope.launch {
+        com.rosestudios.derech.data.OfflineRouter.close() // its routes file may be removed
         offline.removeCustomArea(r.id)
         customAreas = offline.customAreas()
         styleJsonCache.remove(r.id); map?.refreshStyle()
@@ -1099,7 +1167,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         itineraries = emptyList(); showItinerary = false
         zoneHit = null; along = emptyList(); wind = null; map?.setZones(emptyList()); map?.setAlong(emptyList())
         pushRoutes()
-        selected?.let { map?.moveTo(it.geo) }
+        // Back to the normal flat, north-up map
+        map?.flatten(selected?.geo ?: fix?.geo)
     }
 
     // ---------- turn-by-turn ----------
@@ -1136,7 +1205,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         navigator.stop(); progress = null
         map?.setNavArrow(false); map?.setRouteProgress(null); navExpanded = false
         screen = Screen.DIRECTIONS
-        map?.resetNorth()
         pushRoutes()
         routes.firstOrNull()?.let { map?.fit(it.shape, top = 520, bottom = 700) }
     }

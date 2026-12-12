@@ -83,10 +83,10 @@ class OfflinePacks(private val ctx: Context) {
         sp.edit().putString("pending", o.toString()).apply()
     }
 
-    fun download(file: String, title: String) {
+    fun download(file: String, title: String, base: String = BASE) {
         val target = File(dir, file)
         if (target.exists()) target.delete()
-        val req = DownloadManager.Request(Uri.parse(BASE + file))
+        val req = DownloadManager.Request(Uri.parse(base + file))
             .setTitle(title).setDescription("Derech offline map")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationUri(Uri.fromFile(target))
@@ -204,6 +204,26 @@ class OfflinePacks(private val ctx: Context) {
 
     fun usedBytes(): Long = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
+    // ---------- world base map ----------
+
+    /** The whole world to zoom 6 (about 40 MB), built weekly on GitHub. */
+    val worldFile = "world-base.pmtiles"
+    private val WORLD_BASE = "https://github.com/mbrose138-rgb/Derech-Maps/releases/download/base/"
+
+    fun worldState(): FileState = state(worldFile)
+    fun worldInstalled(): Boolean = worldState().installed && styleInstalled()
+
+    /** Download the world map (and the map style pack it needs). */
+    fun downloadWorld(m: PackManifest?) {
+        if (!worldState().installed && !worldState().downloading) download(worldFile, "Derech world map", WORLD_BASE)
+        if (!styleInstalled() && m != null && !state(m.styleFile).downloading) download(m.styleFile, "Derech map style")
+    }
+
+    fun deleteWorld() { cancel(worldFile); File(dir, worldFile).delete() }
+
+    /** Pretend region for the world map, so it uses the same offline style as the area packs. */
+    val worldRegion: PackRegion get() = PackRegion("world", "World", doubleArrayOf(-180.0, -85.0, 180.0, 85.0), listOf(PackPart("map", worldFile, 0)))
+
     // ---------- areas chosen on the phone ("Download any area") ----------
 
     private val areasFile: File get() = File(dir, "areas.json")
@@ -215,7 +235,9 @@ class OfflinePacks(private val ctx: Context) {
             val b = o.getJSONArray("bbox")
             val id = o.getString("id")
             PackRegion(id, o.getString("name"), doubleArrayOf(b.getDouble(0), b.getDouble(1), b.getDouble(2), b.getDouble(3)),
-                listOf("map" to "$id-map.pmtiles", "search" to "$id-search.db", "routing" to "$id-routing.tar")
+                // Directions: the shared routes file of the region the area belongs to (older areas: their own file)
+                listOf("map" to "$id-map.pmtiles", "search" to "$id-search.db",
+                    "routing" to (areaRoutes()[id]?.let { "routes-$it.tar" } ?: "$id-routing.tar"))
                     .filter { (k, f) -> k != "routing" || File(dir, f).exists() }
                     .map { (k, f) -> PackPart(k, f, File(dir, f).length()) })
         }
@@ -230,7 +252,26 @@ class OfflinePacks(private val ctx: Context) {
         areasFile.writeText(a.toString())
     }
 
+    private val routesMapFile: File get() = File(dir, "area-routes.json")
+
+    /** Which region's shared routes file each custom area uses: area id -> region id. */
+    fun areaRoutes(): Map<String, String> = runCatching {
+        val o = JSONObject(routesMapFile.readText()); o.keys().asSequence().associateWith { o.getString(it) }
+    }.getOrDefault(emptyMap())
+
+    fun setAreaRoutes(areaId: String, regionId: String) {
+        val m = areaRoutes().toMutableMap(); m[areaId] = regionId
+        routesMapFile.writeText(JSONObject(m as Map<*, *>).toString())
+    }
+
+    /** Shared routes file for a region (all custom areas in that region add their tiles to it). */
+    fun sharedRoutesFile(regionId: String) = File(dir, "routes-$regionId.tar")
+
     fun removeCustomArea(id: String) {
+        // The shared routes file goes only when no other area still uses it
+        val routes = areaRoutes().toMutableMap()
+        routes.remove(id)?.let { region -> if (region !in routes.values) sharedRoutesFile(region).delete() }
+        routesMapFile.writeText(JSONObject(routes as Map<*, *>).toString())
         val keep = customAreas().filter { it.id != id }
         val a = JSONArray()
         keep.forEach { r -> a.put(JSONObject().put("id", r.id).put("name", r.name).put("bbox", JSONArray().put(r.bbox[0]).put(r.bbox[1]).put(r.bbox[2]).put(r.bbox[3]))) }
@@ -245,11 +286,17 @@ class OfflinePacks(private val ctx: Context) {
 
     /** Downloaded routing pack covering both ends of a trip (smallest area first). */
     fun routingTarFor(a: Geo, b: Geo): File? {
-        return allRegions().filter { it.contains(a) && it.contains(b) }
+        allRegions().filter { it.contains(a) && it.contains(b) }
             .sortedBy { (it.bbox[2] - it.bbox[0]) * (it.bbox[3] - it.bbox[1]) }
             .firstNotNullOfOrNull { r ->
                 r.parts.firstOrNull { it.part == "routing" }?.takeIf { partState(it).installed }?.let { File(dir, it.file) }
-            }
+            }?.let { return it }
+        // Start in one of your areas and end in another of the same region: they share one routes file
+        val routes = areaRoutes()
+        val areas = customAreas()
+        val regionsA = areas.filter { it.contains(a) }.mapNotNull { routes[it.id] }.toSet()
+        val regionsB = areas.filter { it.contains(b) }.mapNotNull { routes[it.id] }.toSet()
+        return (regionsA intersect regionsB).map { sharedRoutesFile(it) }.firstOrNull { it.exists() }
     }
 
     // ---------- offline map ----------

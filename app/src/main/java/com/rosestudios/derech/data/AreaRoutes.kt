@@ -51,41 +51,76 @@ object AreaRoutes {
         return Plan(region, tiles, chunks, o.optLong("chunkSize", 1900L * 1024 * 1024))
     }
 
+    /** Tile names already in a routes file, and where its end marker starts. */
+    fun existing(tar: File): Pair<Set<String>, Long> {
+        if (!tar.exists()) return emptySet<String>() to 0L
+        val names = HashSet<String>()
+        java.io.RandomAccessFile(tar, "r").use { f ->
+            val h = ByteArray(512)
+            var pos = 0L
+            while (pos + 512 <= f.length()) {
+                f.seek(pos); f.readFully(h)
+                if (h.all { it.toInt() == 0 }) break
+                val name = String(h, 0, 100, Charsets.US_ASCII).substringBefore('\u0000')
+                val size = String(h, 124, 12, Charsets.US_ASCII).trim('\u0000', ' ').toLongOrNull(8) ?: break
+                names += name
+                pos += 512 + (size + 511) / 512 * 512
+            }
+            return names to pos
+        }
+    }
+
+    /** The tiles of a plan that aren't in [tar] yet (areas in the same region share tiles). */
+    fun missing(p: Plan, tar: File): Plan { val have = existing(tar).first; return p.copy(tiles = p.tiles.filter { it.name !in have }) }
+
     /**
-     * Download the planned tiles into [out] (a tar Valhalla can read). Each tile is streamed straight
-     * into the file, never held in memory (city tiles can be over 100 MB). Runs on the calling thread.
+     * Add the planned tiles to [out] (a tar Valhalla can read), skipping tiles it already has, so
+     * areas in the same region share one routes file. Each tile is streamed straight into the file,
+     * never held in memory (city tiles can be over 100 MB). If it fails, the file is put back as it was.
      */
     fun download(p: Plan, out: File, onProgress: (Long, Long) -> Unit) {
-        val part = File(out.path + ".part")
-        val total = p.bytes
+        val (have, end) = existing(out)
+        val todo = p.tiles.filter { it.name !in have }
+        if (todo.isEmpty()) return
+        val total = todo.sumOf { it.size }
         var done = 0L
         val urls = HashMap<String, String>()
-        part.outputStream().buffered(1 shl 16).use { os ->
-            for (t in p.tiles) {
-                writeHeader(os, t.name, t.size)
-                val before = done
-                // A tile can run across two pieces of a split pack
-                val pieces = if (p.chunks.isEmpty()) listOf(Triple(p.region.parts.first { it.part == "routing" }.file, t.offset, t.size))
-                    else buildList {
-                        var off = t.offset; var left = t.size
-                        while (left > 0) {
-                            val inChunk = off % p.chunkSize
-                            val n = minOf(left, p.chunkSize - inChunk)
-                            add(Triple(p.chunks[(off / p.chunkSize).toInt()], inChunk, n))
-                            off += n; left -= n
+        // Drop the old end marker; new tiles go after the last one
+        if (out.exists()) java.io.RandomAccessFile(out, "rw").use { it.setLength(end) }
+        try {
+            java.io.FileOutputStream(out, true).buffered(1 shl 16).use { os ->
+                for (t in todo) {
+                    writeHeader(os, t.name, t.size)
+                    val before = done
+                    // A tile can run across two pieces of a split pack
+                    val pieces = if (p.chunks.isEmpty()) listOf(Triple(p.region.parts.first { it.part == "routing" }.file, t.offset, t.size))
+                        else buildList {
+                            var off = t.offset; var left = t.size
+                            while (left > 0) {
+                                val inChunk = off % p.chunkSize
+                                val n = minOf(left, p.chunkSize - inChunk)
+                                add(Triple(p.chunks[(off / p.chunkSize).toInt()], inChunk, n))
+                                off += n; left -= n
+                            }
                         }
+                    for ((file, off, n) in pieces) {
+                        rangeTo(file, off, n, urls, os) { got -> onProgress(before + got, total) }
                     }
-                for ((file, off, n) in pieces) {
-                    rangeTo(file, off, n, urls, os) { got -> onProgress(before + got, total) }
+                    done = before + t.size
+                    val pad = ((512 - t.size % 512) % 512).toInt()
+                    if (pad > 0) os.write(ByteArray(pad))
+                    onProgress(done, total)
                 }
-                done = before + t.size
-                val pad = ((512 - t.size % 512) % 512).toInt()
-                if (pad > 0) os.write(ByteArray(pad))
-                onProgress(done, total)
+                os.write(ByteArray(1024)) // end of tar: two empty blocks
             }
-            os.write(ByteArray(1024)) // end of tar: two empty blocks
+        } catch (e: Throwable) {
+            // Put the file back as it was (old tiles + end marker), or remove a new one
+            runCatching {
+                if (end == 0L) out.delete()
+                else java.io.RandomAccessFile(out, "rw").use { f -> f.setLength(end); f.seek(end); f.write(ByteArray(1024)) }
+            }
+            throw e
         }
-        if (!part.renameTo(out)) throw java.io.IOException("Couldn't save the routes")
     }
 
     /** Copy bytes [offset, offset+size) of a release file into [os]. Retries a broken connection where it stopped. */

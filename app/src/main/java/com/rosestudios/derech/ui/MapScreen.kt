@@ -48,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -103,6 +104,13 @@ fun BoxScope.MapButtons(vm: MainViewModel, bottomPadding: androidx.compose.ui.un
             MapFab(Icons.Filled.Navigation, "Face north", size = 40.dp, tint = GColors.Red, iconRotation = -vm.mapBearing.toFloat()) { vm.resetNorth() }
         }
         MapFab(Icons.Filled.Layers, "Map details", size = 40.dp) { vm.showLayers = true }
+        // 3D / 2D: tilt the map or lay it flat again
+        Surface(onClick = { vm.toggleTilt() }, shape = CircleShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 3.dp, modifier = Modifier.size(40.dp)) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(if (vm.mapTilt < 10) "3D" else "2D", style = MaterialTheme.typography.labelLarge,
+                    color = if (vm.mapTilt < 10) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary)
+            }
+        }
     }
     Column(
         Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = bottomPadding + 12.dp),

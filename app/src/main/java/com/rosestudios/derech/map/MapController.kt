@@ -97,6 +97,7 @@ class MapController(private val ctx: Context, val view: MapView) {
     var onUserGesture: () -> Unit = {}
     var onReady: () -> Unit = {}
     var onCameraIdle: () -> Unit = {}
+    var onTiltChanged: (Double) -> Unit = {}
 
     /** Which style to load: a key (to notice changes) and the style JSON, or null for the online style. */
     var styleProvider: () -> Pair<String, String?> = { "online" to null }
@@ -124,6 +125,7 @@ class MapController(private val ctx: Context, val view: MapView) {
                 val cp = m.cameraPosition
                 val t = cp.target
                 if (t != null) onCameraMoved(cp.bearing, cp.zoom, Geo(t.latitude, t.longitude))
+                onTiltChanged(cp.tilt)
                 updateAccuracyRadius()
             }
             m.addOnCameraIdleListener { onCameraIdle() }
@@ -294,13 +296,23 @@ class MapController(private val ctx: Context, val view: MapView) {
 
     private fun addOwnLayers(s: Style) {
         val below = GoogleStyle.firstLabelLayerId(s)
-        for (id in listOf("zones", "route-alt", "route-main", "route-ends", "route-bubbles", "transit-lines", "transit-stops", "along", "results", "selected", "me")) s.addSource(GeoJsonSource(id, empty()))
+        for (id in listOf("downloaded", "zones", "route-alt", "route-main", "route-ends", "route-bubbles", "transit-lines", "transit-stops", "along", "results", "selected", "me")) s.addSource(GeoJsonSource(id, empty()))
 
         fun addUnder(layer: org.maplibre.android.style.layers.Layer) {
             if (below != null) s.addLayerBelow(layer, below) else s.addLayer(layer)
         }
 
         // Low-emission / congestion zones: faint red area with a dashed red edge
+        // Areas already downloaded, shown greyed out while picking a new area
+        addUnder(FillLayer("downloaded-fill", "downloaded").withProperties(
+            PropertyFactory.fillColor("#5F6368"), PropertyFactory.fillOpacity(0.38f)))
+        addUnder(LineLayer("downloaded-line", "downloaded").withProperties(
+            PropertyFactory.lineColor("#3C4043"), PropertyFactory.lineWidth(2f), PropertyFactory.lineDasharray(arrayOf(2f, 1.5f))))
+        s.addLayer(SymbolLayer("downloaded-label", "downloaded").withProperties(
+            PropertyFactory.textField(Expression.get("label")), PropertyFactory.textSize(13f),
+            PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+            PropertyFactory.textColor("#FFFFFF"), PropertyFactory.textHaloColor("#3C4043"), PropertyFactory.textHaloWidth(2f),
+            PropertyFactory.textAllowOverlap(false), PropertyFactory.symbolPlacement(Property.SYMBOL_PLACEMENT_POINT)))
         addUnder(FillLayer("zones-fill", "zones").withProperties(PropertyFactory.fillColor("#D93025"), PropertyFactory.fillOpacity(0.07f)))
         addUnder(LineLayer("zones-edge", "zones").withProperties(
             PropertyFactory.lineColor("#D93025"), PropertyFactory.lineWidth(2f), PropertyFactory.lineOpacity(0.7f),
@@ -418,6 +430,7 @@ class MapController(private val ctx: Context, val view: MapView) {
 
     private fun redrawAll() {
         setNavArrow(navArrow)
+        drawDownloaded()
         drawMe(); drawSelected(); drawResults(); drawRoutes(); drawTransit(); drawZones(); drawAlong()
         setTraffic(trafficOn, trafficKey, force = true)
         setHikingTrails(hikingOn, force = true)
@@ -623,6 +636,20 @@ class MapController(private val ctx: Context, val view: MapView) {
 
     fun setZones(z: List<Zone>) { zones = z; drawZones() }
 
+    private var downloadedAreas: List<Pair<String, DoubleArray>> = emptyList()
+
+    /** Grey boxes for areas already on the phone (empty list hides them). */
+    fun setDownloadedAreas(a: List<Pair<String, DoubleArray>>) { downloadedAreas = a; drawDownloaded() }
+
+    private fun drawDownloaded() {
+        val src = style?.getSourceAs<GeoJsonSource>("downloaded") ?: return
+        src.setGeoJson(FeatureCollection.fromFeatures(downloadedAreas.map { (name, b) ->
+            Feature.fromGeometry(Polygon.fromLngLats(listOf(listOf(
+                Point.fromLngLat(b[0], b[1]), Point.fromLngLat(b[2], b[1]), Point.fromLngLat(b[2], b[3]),
+                Point.fromLngLat(b[0], b[3]), Point.fromLngLat(b[0], b[1]))))).also { it.addStringProperty("label", "✓ $name\nDownloaded") }
+        }))
+    }
+
     private fun drawZones() {
         val src = style?.getSourceAs<GeoJsonSource>("zones") ?: return
         src.setGeoJson(FeatureCollection.fromFeatures(zones.flatMap { z ->
@@ -781,7 +808,7 @@ class MapController(private val ctx: Context, val view: MapView) {
         if (points.size == 1 || points.all { it == points[0] }) { moveTo(points[0], 15.0); return }
         runCatching {
             val b = LatLngBounds.Builder().includes(points.map { LatLng(it.lat, it.lon) }).build()
-            m.animateCamera(CameraUpdateFactory.newLatLngBounds(b, side, maxOf(top, insetTop + side), side, maxOf(bottom, insetBottom + side)), 800)
+            m.animateCamera(CameraUpdateFactory.newLatLngBounds(b, 0.0, 0.0, side, maxOf(top, insetTop + side), side, maxOf(bottom, insetBottom + side)), 800)
         }
     }
 
@@ -796,6 +823,25 @@ class MapController(private val ctx: Context, val view: MapView) {
             .build()
         m.animateCamera(CameraUpdateFactory.newCameraPosition(pos), 900)
     }
+
+    /** Back to a flat, north-up map (after directions or navigation), keeping the place in view. */
+    fun flatten(target: Geo? = null, zoom: Double? = null) {
+        val m = map ?: return
+        val b = CameraPosition.Builder(m.cameraPosition).bearing(0.0).tilt(0.0)
+            .padding(0.0, insetTop.toDouble(), 0.0, insetBottom.toDouble())
+        target?.let { b.target(LatLng(it.lat, it.lon)) }
+        zoom?.let { b.zoom(it) }
+        m.animateCamera(CameraUpdateFactory.newCameraPosition(b.build()), 600)
+    }
+
+    /** The 3D button: tilt the map like Google's 3D view, or back to flat. */
+    fun setTilted(tilted: Boolean) {
+        val m = map ?: return
+        m.animateCamera(CameraUpdateFactory.newCameraPosition(
+            CameraPosition.Builder(m.cameraPosition).tilt(if (tilted) 55.0 else 0.0).build()), 500)
+    }
+
+    val tilt: Double get() = map?.cameraPosition?.tilt ?: 0.0
 
     fun resetNorth() {
         val m = map ?: return

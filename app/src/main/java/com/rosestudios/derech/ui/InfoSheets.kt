@@ -32,6 +32,9 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Download
@@ -40,6 +43,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -170,6 +174,9 @@ val whatsNew = listOf(
     Change(Icons.Filled.GpsFixed, "Google-style routes", "Thicker blue route lines with a dark edge, time bubbles on each route, and the line behind you disappears as you go."),
     Change(Icons.Filled.Speed, "Smooth navigation", "The arrow glides along the road between GPS updates."),
     Change(Icons.Filled.Search, "Search fixed", "If one search server is down, another is used. Real errors are shown instead of nothing."),
+    Change(Icons.Filled.Public, "World map with no signal", "A 40 MB map of the whole world: every country, its cities and main roads. Offered when you start Derech, or in Offline areas."),
+    Change(Icons.Filled.Download, "Smarter area downloads", "Areas you already have show greyed out when you pick a new one, your blue dot starts in the middle of the box, and areas in the same region share their directions, so nothing downloads twice."),
+    Change(Icons.Filled.Explore, "3D button", "Tilt the map with the 3D button, and it goes flat again when you leave directions."),
     Change(Icons.Filled.Download, "Much smaller app", "Derech is now about 11 MB. Offline directions are a separate download: turn them on in Offline areas when you want them."),
     Change(Icons.Filled.Download, "Download any area, your way", "Search for a town, then drag the corners of the box to choose exactly what to save, and name it."),
     Change(Icons.Filled.RecordVoiceOver, "Tidier voice list", "Repeated voices are merged and grouped by accent, with a play button to hear each one."),
@@ -227,4 +234,49 @@ fun UpdateDialog(vm: MainViewModel) {
         confirmButton = { TextButton(onClick = { vm.installUpdate() }, enabled = prog == null) { Text(if (prog == null) "Update" else "Downloading…") } },
         dismissButton = { if (prog == null) TextButton(onClick = { vm.showUpdate = false }) { Text("Later") } },
     )
+}
+
+/** First start: offer what makes Derech work with no signal. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SetupSheet(vm: MainViewModel) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val cs = MaterialTheme.colorScheme
+    var directions by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(!vm.engineInstalled) }
+    var world by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(!vm.worldInstalled) }
+    ModalBottomSheet(onDismissRequest = { vm.finishSetup(false, false) }, sheetState = state, containerColor = cs.surface) {
+        Column(Modifier.navigationBarsPadding().padding(start = 20.dp, end = 20.dp, bottom = 16.dp)) {
+            Text("Get ready for no signal", style = MaterialTheme.typography.titleLarge)
+            Text("Optional downloads. You can add or remove them later in Offline areas.", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+            Spacer(Modifier.height(12.dp))
+            SetupChoice(Icons.Filled.Directions, "Offline directions", "Plan routes with no signal in the areas you download · 33 MB",
+                directions, vm.engineInstalled) { directions = it }
+            SetupChoice(Icons.Filled.Public, "World map", "Every country, its cities and main roads, with no signal · about 40 MB",
+                world, vm.worldInstalled) { world = it }
+            Text("Use Wi-Fi if you can.", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { vm.finishSetup(false, false) }) { Text("Not now") }
+                Spacer(Modifier.width(8.dp))
+                ActionPill("Download", Icons.Filled.Download, filled = true) { vm.finishSetup(directions, world) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SetupChoice(icon: ImageVector, title: String, text: String, checked: Boolean, done: Boolean, onChange: (Boolean) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Surface(onClick = { if (!done) onChange(!checked) }, shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+        color = if (checked && !done) cs.primaryContainer else cs.surfaceContainerHigh, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = cs.primary, modifier = Modifier.size(26.dp))
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(if (done) "Already on this phone" else text, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+            if (done) Icon(Icons.Filled.CheckCircle, null, tint = GColors.Green)
+            else androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = onChange)
+        }
+    }
 }

@@ -99,6 +99,8 @@ fun OfflineScreen(vm: MainViewModel) {
             }
             item { SectionTitle("Offline directions") }
             item { EngineCard(vm) }
+            item { SectionTitle("World map") }
+            item { WorldCard(vm) }
             item { SectionTitle("Download any area") }
             item { AnyAreaCard(vm) }
             items(vm.customAreas, key = { it.id }) { r -> CustomAreaRow(vm, r) }
@@ -166,6 +168,38 @@ private fun RegionCard(vm: MainViewModel, r: PackRegion) {
                 if (installed.isNotEmpty() || downloading.isNotEmpty()) Surface(onClick = { vm.deleteRegion(r) }, shape = PillShape, color = cs.surface,
                     contentColor = cs.error, border = BorderStroke(1.dp, cs.outlineVariant), modifier = Modifier.height(36.dp)) {
                     Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) { Text("Delete", style = MaterialTheme.typography.labelLarge) }
+                }
+            }
+        }
+    }
+}
+
+/** The whole world down to country level, for zooming out with no signal. */
+@Composable
+private fun WorldCard(vm: MainViewModel) {
+    val cs = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(16.dp), color = cs.surfaceContainerHigh, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp).fillMaxWidth()) {
+        Column(Modifier.padding(14.dp)) {
+            val p = vm.worldProgress
+            when {
+                vm.worldInstalled -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.CheckCircle, null, tint = GColors.Green, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("World map is on", style = MaterialTheme.typography.titleSmall)
+                        Text("Every country, its cities and main roads, with no signal", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                    TextButton(onClick = { vm.removeWorld() }) { Text("Remove", color = cs.error) }
+                }
+                p != null -> {
+                    Text("Downloading the world map…", style = MaterialTheme.typography.titleSmall)
+                    LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                }
+                else -> {
+                    Text("See the whole world, every country, its cities and main roads, even with no signal. About 40 MB, updated weekly.",
+                        style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    ActionPill("Download world map", Icons.Filled.Download, filled = true) { vm.downloadWorld() }
                 }
             }
         }
