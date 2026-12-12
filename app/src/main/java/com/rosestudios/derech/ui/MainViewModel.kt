@@ -494,6 +494,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Share the location log (from GPS details), e.g. by WhatsApp or email. */
+    fun shareLocationLog() {
+        runCatching {
+            getApplication<Application>().startActivity(android.content.Intent.createChooser(
+                android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(android.content.Intent.EXTRA_SUBJECT, "Derech location log")
+                    .putExtra(android.content.Intent.EXTRA_TEXT, tracker.logText()), "Send location log")
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
     fun setWifiLocationPref(v: Boolean) { wifiLocation = v; prefs.wifiLocation = v; tracker.wifiLookup = v }
 
     fun myLocation() {
@@ -1231,6 +1242,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val p = navigator.update(f, miles) ?: return
         progress = p
+        tracker.note("nav: along ${p.remainingM.toInt()}m left, off route ${p.offRouteM.toInt()}m, trusted ${p.trusted}, arrived ${p.arrived}")
         // On or off the line, with a margin so the arrow doesn't flick between the road and the raw GPS
         onRoute = if (onRoute) p.offRouteM < 45 else p.offRouteM < 25
         val hit = zoneHit

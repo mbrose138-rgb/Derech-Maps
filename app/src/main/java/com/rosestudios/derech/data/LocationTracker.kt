@@ -169,11 +169,35 @@ class LocationTracker(private val ctx: Context, private val scope: CoroutineScop
         val cur = _fix.value
         if (cur != null && f.source != "gps") {
             val curFresh = cur.source != "last" && cur.ageMs < 10_000
-            if (curFresh && cur.source == "gps" && f.accuracyM > cur.accuracyM) return
-            if (curFresh && f.accuracyM > cur.accuracyM * 1.5f) return
-            if (f.source == "last" && cur.source != "last") return
+            if (curFresh && cur.source == "gps" && f.accuracyM > cur.accuracyM) { log(f, "skipped: GPS is better"); return }
+            if (curFresh && f.accuracyM > cur.accuracyM * 1.5f) { log(f, "skipped: rougher"); return }
+            if (f.source == "last" && cur.source != "last") { log(f, "skipped: old"); return }
         }
+        log(f, "used")
         _fix.value = f
+    }
+
+    // ---------- location log (Hold the blue dot > Share location log) ----------
+
+    private val logLines = ArrayDeque<String>()
+    private val timeFmt = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.UK)
+
+    @Synchronized private fun log(f: Fix, what: String) {
+        logLines.addLast("${timeFmt.format(java.util.Date())} ${f.source} ±${f.accuracyM.toInt()}m " +
+            "%.5f,%.5f".format(f.geo.lat, f.geo.lon) + " age ${f.ageMs / 1000}s speed ${"%.1f".format(f.speedMps)} → $what")
+        while (logLines.size > 400) logLines.removeFirst()
+    }
+
+    @Synchronized fun note(text: String) {
+        logLines.addLast("${timeFmt.format(java.util.Date())} $text")
+        while (logLines.size > 400) logLines.removeFirst()
+    }
+
+    /** The last few hundred location readings and what was done with them, to send when something goes wrong. */
+    @Synchronized fun logText(): String = buildString {
+        appendLine("Derech location log · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}")
+        appendLine("Providers: ${runCatching { lm.allProviders.joinToString() }.getOrDefault("?")} · precise: ${!approximateOnly()} · location on: ${locationOn()}")
+        logLines.forEach { appendLine(it) }
     }
 
     /** Only "approximate location" was allowed: no GPS, just a rough area (Android's Precise switch is off). */

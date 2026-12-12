@@ -126,6 +126,7 @@ fun GpsInfoSheet(vm: MainViewModel) {
                     } }
                 }
                 item { ActionPill("Location settings", Icons.Filled.Settings, filled = false) { vm.openLocationSettings() } }
+                item { ActionPill("Share location log", Icons.Filled.Share, filled = false) { vm.shareLocationLog() } }
             }
             Spacer(Modifier.height(10.dp)); ThinDivider()
             DetailRow(if (f?.source == "wifi" || f?.source == "network") Icons.Filled.Wifi else Icons.Filled.MyLocation,
