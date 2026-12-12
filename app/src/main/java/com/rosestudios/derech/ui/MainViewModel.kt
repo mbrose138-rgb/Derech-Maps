@@ -728,10 +728,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Routing.route(from, to, travelMode, miles, Routing.Avoid(avoidTolls, avoidMotorways, avoidFerries),
                     vehicle = vehicle(), excludePolygons = exclude)
             }.getOrElse { e ->
-                val noPack = !engine.installed || offline.routingTarFor(from, to) == null
-                routeError = if (noPack && (fullyOffline || !offline.online()))
-                    "You're offline. Download routes for this area in Offline areas to plan trips without signal"
-                else "Couldn't find a route (${shortError(e)})"
+                routeError = offlineRouteProblem(from, to, e)
                 emptyList()
             }
             routeLoading = false
@@ -742,6 +739,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             r.firstOrNull()?.let { map?.fit(it.shape, top = 520, bottom = 700) }
             r.getOrNull(0)?.let { routeExtras(it, firstLoad = exclude == null) }
             if (pendingStart) { pendingStart = false; if (r.isNotEmpty()) startNavigation() }
+        }
+    }
+
+    /** Explains why there's no route, especially when there's no signal. */
+    private fun offlineRouteProblem(from: Geo, to: Geo, e: Throwable): String {
+        val noSignal = fullyOffline || !offline.online() || e is java.net.UnknownHostException || e is java.net.ConnectException
+        if (!noSignal) return "Couldn't find a route (${shortError(e)})"
+        if (!engine.installed) return "No signal. Turn on offline directions in Offline areas to plan trips without signal"
+        if (offline.routingTarFor(from, to) != null) return "Offline directions couldn't plan this trip (${e.message ?: shortError(e)})"
+        // Which downloaded areas have routes, and which end is outside them
+        val withRoutes = offline.allRegions().filter { r -> r.parts.any { it.part == "routing" && offline.partState(it).installed } }
+        if (withRoutes.isEmpty()) return "No signal, and no area with offline directions is downloaded yet. Pick an area in Offline areas"
+        val names = withRoutes.joinToString(", ") { it.name }
+        val startIn = withRoutes.any { it.contains(from) }; val endIn = withRoutes.any { it.contains(to) }
+        return when {
+            !startIn && !endIn -> "No signal. Offline directions only work inside $names, and this trip is outside it"
+            !startIn -> "No signal. The start is outside $names: offline directions need both ends inside one area"
+            !endIn -> "No signal. The destination is outside $names: offline directions need both ends inside one area"
+            else -> "No signal. The start and destination are in different downloaded areas: pick one area that covers both"
         }
     }
 

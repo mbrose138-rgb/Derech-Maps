@@ -66,7 +66,7 @@ private fun partLabel(p: String) = when (p) {
 private fun partNote(p: String) = when (p) {
     "map" -> "See the map with no signal"
     "search" -> "Find places and addresses offline"
-    "routing" -> "Car, walk and bike routes offline (used from the next update)"
+    "routing" -> "Car, walk and bike directions with no signal"
     "transit" -> "Timetables for offline journeys"
     else -> ""
 }
