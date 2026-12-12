@@ -51,7 +51,10 @@ object AreaRoutes {
         return Plan(region, tiles, chunks, o.optLong("chunkSize", 1900L * 1024 * 1024))
     }
 
-    /** Download the planned tiles into [out] (a tar Valhalla can read). Runs on the calling thread. */
+    /**
+     * Download the planned tiles into [out] (a tar Valhalla can read). Each tile is streamed straight
+     * into the file, never held in memory (city tiles can be over 100 MB). Runs on the calling thread.
+     */
     fun download(p: Plan, out: File, onProgress: (Long, Long) -> Unit) {
         val part = File(out.path + ".part")
         val total = p.bytes
@@ -59,9 +62,25 @@ object AreaRoutes {
         val urls = HashMap<String, String>()
         part.outputStream().buffered(1 shl 16).use { os ->
             for (t in p.tiles) {
-                val data = fetch(p, t, urls)
-                writeEntry(os, t.name, data)
-                done += t.size
+                writeHeader(os, t.name, t.size)
+                val before = done
+                // A tile can run across two pieces of a split pack
+                val pieces = if (p.chunks.isEmpty()) listOf(Triple(p.region.parts.first { it.part == "routing" }.file, t.offset, t.size))
+                    else buildList {
+                        var off = t.offset; var left = t.size
+                        while (left > 0) {
+                            val inChunk = off % p.chunkSize
+                            val n = minOf(left, p.chunkSize - inChunk)
+                            add(Triple(p.chunks[(off / p.chunkSize).toInt()], inChunk, n))
+                            off += n; left -= n
+                        }
+                    }
+                for ((file, off, n) in pieces) {
+                    rangeTo(file, off, n, urls, os) { got -> onProgress(before + got, total) }
+                }
+                done = before + t.size
+                val pad = ((512 - t.size % 512) % 512).toInt()
+                if (pad > 0) os.write(ByteArray(pad))
                 onProgress(done, total)
             }
             os.write(ByteArray(1024)) // end of tar: two empty blocks
@@ -69,39 +88,37 @@ object AreaRoutes {
         if (!part.renameTo(out)) throw java.io.IOException("Couldn't save the routes")
     }
 
-    /** One tile's bytes, which may run across two pieces of a split pack. */
-    private fun fetch(p: Plan, t: Tile, urls: HashMap<String, String>): ByteArray {
-        if (p.chunks.isEmpty()) return range(p.region.parts.first { it.part == "routing" }.file, t.offset, t.size, urls)
-        val buf = java.io.ByteArrayOutputStream(t.size.toInt())
-        var off = t.offset; var left = t.size
-        while (left > 0) {
-            val idx = (off / p.chunkSize).toInt()
-            val inChunk = off % p.chunkSize
-            val n = minOf(left, p.chunkSize - inChunk)
-            buf.write(range(p.chunks[idx], inChunk, n, urls))
-            off += n; left -= n
-        }
-        return buf.toByteArray()
-    }
-
-    private fun range(file: String, offset: Long, size: Long, urls: HashMap<String, String>): ByteArray {
-        if (Net.offline) throw java.io.IOException("Fully offline is on")
+    /** Copy bytes [offset, offset+size) of a release file into [os]. Retries a broken connection where it stopped. */
+    private fun rangeTo(file: String, offset: Long, size: Long, urls: HashMap<String, String>, os: OutputStream, progress: (Long) -> Unit) {
+        var got = 0L
         var attempt = 0
-        while (true) {
-            // GitHub sends release files from a storage server through a short-lived link: find it once per file
+        val buf = ByteArray(1 shl 16)
+        var lastReport = 0L
+        while (got < size) {
+            if (Net.offline) throw java.io.IOException("Fully offline is on")
             val url = urls[file] ?: resolve(OfflinePacks.BASE + file).also { urls[file] = it }
             val c = URL(url).openConnection() as HttpURLConnection
             try {
                 c.connectTimeout = 20000; c.readTimeout = 60000
                 c.setRequestProperty("User-Agent", Net.UA)
-                c.setRequestProperty("Range", "bytes=$offset-${offset + size - 1}")
+                c.setRequestProperty("Accept-Encoding", "identity")
+                c.setRequestProperty("Range", "bytes=${offset + got}-${offset + size - 1}")
                 val code = c.responseCode
-                if (code == 206) {
-                    val b = c.inputStream.use { it.readBytes() }
-                    if (b.size.toLong() == size) return b
+                if (code != 206) {
+                    if (++attempt >= 4) throw java.io.IOException("Routes server answered $code")
+                    urls.remove(file); continue // the link may have expired
                 }
-                if (++attempt >= 3) throw java.io.IOException("Routes server answered $code")
-                urls.remove(file) // the link may have expired
+                c.inputStream.use { inp ->
+                    while (got < size) {
+                        val n = inp.read(buf, 0, minOf(buf.size.toLong(), size - got).toInt())
+                        if (n < 0) break
+                        os.write(buf, 0, n); got += n
+                        if (got - lastReport > 512_000) { lastReport = got; progress(got) }
+                    }
+                }
+            } catch (e: java.io.IOException) {
+                if (++attempt >= 4) throw e
+                urls.remove(file)
             } finally { c.disconnect() }
         }
     }
@@ -122,21 +139,19 @@ object AreaRoutes {
         return u
     }
 
-    /** A plain tar entry: 512-byte header, the data, padding to a 512-byte boundary. */
-    private fun writeEntry(os: OutputStream, name: String, data: ByteArray) {
+    /** Tar header for a file of [size] bytes (the data and padding follow). */
+    private fun writeHeader(os: OutputStream, name: String, size: Long) {
         val h = ByteArray(512)
-        fun put(s: String, at: Int) { val b = s.toByteArray(Charsets.US_ASCII); System.arraycopy(b, 0, h, at, b.size) }
+        fun put(str: String, at: Int) { val b = str.toByteArray(Charsets.US_ASCII); System.arraycopy(b, 0, h, at, b.size) }
         put(name, 0)
         put("0000644\u0000", 100); put("0000000\u0000", 108); put("0000000\u0000", 116)
-        put(String.format("%011o", data.size.toLong()) + "\u0000", 124)
+        put(String.format("%011o", size) + "\u0000", 124)
         put(String.format("%011o", System.currentTimeMillis() / 1000) + "\u0000", 136)
         put("        ", 148)          // checksum field counts as spaces while summing
         h[156] = '0'.code.toByte()   // regular file
         put("ustar\u0000", 257); put("00", 263)
         val sum = h.sumOf { it.toInt() and 0xff }
         put(String.format("%06o", sum) + "\u0000 ", 148)
-        os.write(h); os.write(data)
-        val pad = (512 - data.size % 512) % 512
-        if (pad > 0) os.write(ByteArray(pad))
+        os.write(h)
     }
 }
