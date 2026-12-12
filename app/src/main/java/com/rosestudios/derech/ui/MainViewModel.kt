@@ -930,6 +930,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val m = manifest ?: offline.cachedManifest()
         if (!offline.styleInstalled() && m != null && packStates[m.styleFile]?.downloading != true) offline.download(m.styleFile, "Derech map style")
         val id = "area-" + System.currentTimeMillis()
+        addRoutesFor(box)
         areaWork = viewModelScope.launch {
             val center = Geo((box[1] + box[3]) / 2, (box[0] + box[2]) / 2)
             val name = runCatching { Search.reverse(center) }.getOrNull()?.let { p ->
@@ -954,6 +955,42 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 areaJob = if (e is kotlinx.coroutines.CancellationException) null
                 else areaJob?.copy(error = "Download stopped (${shortError(e)})")
             }
+        }
+    }
+
+    /**
+     * Picking your own area gets the map and search from OpenFreeMap. Directions without signal
+     * come from the routes pack of the region around it, so that is downloaded too (with the
+     * offline directions engine), unless it is already on the phone.
+     */
+    private fun addRoutesFor(box: DoubleArray) {
+        viewModelScope.launch {
+            val m = manifest ?: offline.cachedManifest() ?: runCatching { offline.fetchManifest() }.getOrNull()?.also { manifest = it }
+            if (m == null) { message = "Map download started. Offline directions for this area aren't available right now"; return@launch }
+            val corners = listOf(Geo(box[1], box[0]), Geo(box[1], box[2]), Geo(box[3], box[0]), Geo(box[3], box[2]))
+            val centre = Geo((box[1] + box[3]) / 2, (box[0] + box[2]) / 2)
+            fun area(r: com.rosestudios.derech.data.PackRegion) = (r.bbox[2] - r.bbox[0]) * (r.bbox[3] - r.bbox[1])
+            val withRoutes = m.regions.filter { r -> r.parts.any { it.part == "routing" } }
+            // Smallest region that covers the whole box, else the smallest one around its middle
+            val region = withRoutes.filter { r -> corners.all { r.contains(it) } }.minByOrNull(::area)
+                ?: withRoutes.filter { it.contains(centre) }.minByOrNull(::area)
+            if (region == null) { message = "Map download started. There's no routes pack for this part of the world yet"; return@launch }
+            val part = region.parts.first { it.part == "routing" }
+            val st = offline.partState(part)
+            if (!st.installed && !st.downloading) {
+                if (part.size > 600_000_000) {
+                    // Too big to fetch without asking (England's routes are over 2 GB)
+                    message = "Map download started. Offline directions here need the ${region.name} routes pack (${part.size / 1_000_000} MB): get it in Offline areas if you want it"
+                    return@launch
+                } else if (offline.freeBytes() < part.size + part.size / 5 + 50_000_000) {
+                    message = "Not enough space for offline directions here (${part.size / 1_000_000} MB)"
+                } else {
+                    offline.download(part, "${region.name} routing")
+                    message = "Also downloading offline directions for ${region.name} (${part.size / 1_000_000} MB)"
+                }
+            }
+            if (!engine.installed) downloadEngine()
+            refreshPackStates()
         }
     }
 

@@ -148,7 +148,7 @@ fun BoxScope.AreaPicker(vm: MainViewModel) {
                 when {
                     pb == null -> "Move the map a little to measure the area"
                     tooBig -> "Too big. Make the box smaller or zoom in, or download a whole area pack instead"
-                    else -> "About ${mbText(AreaDownloader.estimateBytes(pb))} · ${sizeText(pb, vm.miles)} · map and search (routes need an area pack)"
+                    else -> "About ${mbText(AreaDownloader.estimateBytes(pb))} · ${sizeText(pb, vm.miles)} · map and search, plus offline directions for the region around it"
                 },
                 style = MaterialTheme.typography.bodyMedium, color = if (tooBig) cs.error else cs.onSurfaceVariant,
             )
