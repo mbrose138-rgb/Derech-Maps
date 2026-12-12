@@ -1,0 +1,26 @@
+name: Index routing packs
+
+# After the weekly packs are built: list where every routing tile is inside each routing pack,
+# so "Download any area" in the app can fetch offline directions for just that area.
+on:
+  workflow_run:
+    workflows: ["Build offline packs"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Index every routing pack
+        run: |
+          curl -sSL -o manifest.json https://github.com/${{ github.repository }}/releases/download/packs/manifest.json
+          python3 packs/index_routes.py manifest.json
+          gh release upload packs *-routing-index.json --clobber

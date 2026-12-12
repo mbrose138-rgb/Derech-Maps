@@ -116,7 +116,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var engineProgress by mutableStateOf<Float?>(null); private set
 
     // "Download any area"
-    data class AreaJob(val id: String, val name: String, val done: Int, val total: Int, val bytes: Long, val error: String? = null)
+    data class AreaJob(val id: String, val name: String, val done: Int, val total: Int, val bytes: Long, val error: String? = null, val routes: Boolean = false)
     var customAreas by mutableStateOf(offline.customAreas()); private set
     var pickingArea by mutableStateOf(false); private set
     var pickBox by mutableStateOf<DoubleArray?>(null); private set
@@ -930,7 +930,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val m = manifest ?: offline.cachedManifest()
         if (!offline.styleInstalled() && m != null && packStates[m.styleFile]?.downloading != true) offline.download(m.styleFile, "Derech map style")
         val id = "area-" + System.currentTimeMillis()
-        addRoutesFor(box)
+        if (!engine.installed) downloadEngine()
         areaWork = viewModelScope.launch {
             val center = Geo((box[1] + box[3]) / 2, (box[0] + box[2]) / 2)
             val name = runCatching { Search.reverse(center) }.getOrNull()?.let { p ->
@@ -945,6 +945,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         viewModelScope.launch { areaJob = areaJob?.copy(done = p.done, total = p.total, bytes = p.bytes) }
                 }
                 offline.addCustomArea(id, finalName, box)
+                // Then offline directions for the same area
+                addRoutesFor(id, finalName, box)
             }.onSuccess {
                 areaJob = null
                 customAreas = offline.customAreas()
@@ -959,38 +961,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Picking your own area gets the map and search from OpenFreeMap. Directions without signal
-     * come from the routes pack of the region around it, so that is downloaded too (with the
-     * offline directions engine), unless it is already on the phone.
+     * Offline directions for your own area: only the routing tiles that touch it are fetched from
+     * the region pack around it (see AreaRoutes), so a town needs tens of MB, not all of England.
      */
-    private fun addRoutesFor(box: DoubleArray) {
-        viewModelScope.launch {
-            val m = manifest ?: offline.cachedManifest() ?: runCatching { offline.fetchManifest() }.getOrNull()?.also { manifest = it }
-            if (m == null) { message = "Map download started. Offline directions for this area aren't available right now"; return@launch }
-            val corners = listOf(Geo(box[1], box[0]), Geo(box[1], box[2]), Geo(box[3], box[0]), Geo(box[3], box[2]))
-            val centre = Geo((box[1] + box[3]) / 2, (box[0] + box[2]) / 2)
-            fun area(r: com.rosestudios.derech.data.PackRegion) = (r.bbox[2] - r.bbox[0]) * (r.bbox[3] - r.bbox[1])
-            val withRoutes = m.regions.filter { r -> r.parts.any { it.part == "routing" } }
-            // Smallest region that covers the whole box, else the smallest one around its middle
-            val region = withRoutes.filter { r -> corners.all { r.contains(it) } }.minByOrNull(::area)
-                ?: withRoutes.filter { it.contains(centre) }.minByOrNull(::area)
-            if (region == null) { message = "Map download started. There's no routes pack for this part of the world yet"; return@launch }
-            val part = region.parts.first { it.part == "routing" }
-            val st = offline.partState(part)
-            if (!st.installed && !st.downloading) {
-                if (part.size > 600_000_000) {
-                    // Too big to fetch without asking (England's routes are over 2 GB)
-                    message = "Map download started. Offline directions here need the ${region.name} routes pack (${part.size / 1_000_000} MB): get it in Offline areas if you want it"
-                    return@launch
-                } else if (offline.freeBytes() < part.size + part.size / 5 + 50_000_000) {
-                    message = "Not enough space for offline directions here (${part.size / 1_000_000} MB)"
-                } else {
-                    offline.download(part, "${region.name} routing")
-                    message = "Also downloading offline directions for ${region.name} (${part.size / 1_000_000} MB)"
-                }
+    private suspend fun addRoutesFor(id: String, name: String, box: DoubleArray) {
+        val m = manifest ?: offline.cachedManifest() ?: runCatching { offline.fetchManifest() }.getOrNull()?.also { manifest = it }
+        if (m == null) { message = "$name: map ready. Offline directions couldn't be added right now"; return }
+        val corners = listOf(Geo(box[1], box[0]), Geo(box[1], box[2]), Geo(box[3], box[0]), Geo(box[3], box[2]))
+        val centre = Geo((box[1] + box[3]) / 2, (box[0] + box[2]) / 2)
+        fun size(r: com.rosestudios.derech.data.PackRegion) = (r.bbox[2] - r.bbox[0]) * (r.bbox[3] - r.bbox[1])
+        val withRoutes = m.regions.filter { r -> r.parts.any { it.part == "routing" } }
+        val region = withRoutes.filter { r -> corners.all { r.contains(it) } }.minByOrNull(::size)
+            ?: withRoutes.filter { it.contains(centre) }.minByOrNull(::size)
+        if (region == null) { message = "$name: map ready. There are no offline directions for this part of the world yet"; return }
+        val plan = runCatching { com.rosestudios.derech.data.AreaRoutes.plan(region, box) }.getOrElse { e ->
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            message = "$name: map ready. Offline directions aren't ready on the server yet (${shortError(e)})"; return
+        }
+        if (plan.tiles.isEmpty()) return
+        if (offline.freeBytes() < plan.bytes + 50_000_000) { message = "$name: map ready. Not enough space for offline directions"; return }
+        areaJob = areaJob?.copy(done = 0, total = 100, bytes = 0, routes = true)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.rosestudios.derech.data.AreaRoutes.download(plan, java.io.File(offline.dir, "$id-routing.tar")) { done, total ->
+                viewModelScope.launch { areaJob = areaJob?.copy(done = (done * 100 / total.coerceAtLeast(1)).toInt(), total = 100, bytes = done, routes = true) }
             }
-            if (!engine.installed) downloadEngine()
-            refreshPackStates()
         }
     }
 

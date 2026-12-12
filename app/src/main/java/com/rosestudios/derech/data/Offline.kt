@@ -215,7 +215,9 @@ class OfflinePacks(private val ctx: Context) {
             val b = o.getJSONArray("bbox")
             val id = o.getString("id")
             PackRegion(id, o.getString("name"), doubleArrayOf(b.getDouble(0), b.getDouble(1), b.getDouble(2), b.getDouble(3)),
-                listOf("map" to "$id-map.pmtiles", "search" to "$id-search.db").map { (k, f) -> PackPart(k, f, File(dir, f).length()) })
+                listOf("map" to "$id-map.pmtiles", "search" to "$id-search.db", "routing" to "$id-routing.tar")
+                    .filter { (k, f) -> k != "routing" || File(dir, f).exists() }
+                    .map { (k, f) -> PackPart(k, f, File(dir, f).length()) })
         }
     }.getOrDefault(emptyList())
 
@@ -233,7 +235,7 @@ class OfflinePacks(private val ctx: Context) {
         val a = JSONArray()
         keep.forEach { r -> a.put(JSONObject().put("id", r.id).put("name", r.name).put("bbox", JSONArray().put(r.bbox[0]).put(r.bbox[1]).put(r.bbox[2]).put(r.bbox[3]))) }
         areasFile.writeText(a.toString())
-        File(dir, "$id-map.pmtiles").delete(); File(dir, "$id-search.db").delete(); File(dir, "$id-search.db-journal").delete()
+        File(dir, "$id-map.pmtiles").delete(); File(dir, "$id-search.db").delete(); File(dir, "$id-routing.tar").delete(); File(dir, "$id-search.db-journal").delete()
     }
 
     /** Packs from GitHub plus areas chosen on the phone. */

@@ -229,7 +229,11 @@ private fun AnyAreaCard(vm: MainViewModel) {
                     val frac = if (job.total > 0) job.done.toFloat() / job.total else 0f
                     LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (job.done >= job.total && job.total > 0) "Building search…" else "${(frac * 100).toInt()}% · ${mb(job.bytes)} · keep Derech open",
+                        Text(when {
+                            job.routes -> "Adding offline directions… ${job.done}% · ${mb(job.bytes)}"
+                            job.done >= job.total && job.total > 0 -> "Building search…"
+                            else -> "Map ${(frac * 100).toInt()}% · ${mb(job.bytes)} · keep Derech open"
+                        },
                             style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
                         TextButton(onClick = { vm.cancelAreaJob() }) { Text("Cancel") }
                     }
